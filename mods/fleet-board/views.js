@@ -465,8 +465,9 @@ export const ViewsMethods = {
         .child(div().text_size(TYPE.hint).text_color(t.dim).child(tl.live ? "now" : hm(tl.to))));
   },
 
-  // 3. Step by step, under a heading per round (the build, then each fix round): when each step started, how
-  // long it took and what came of it, in words; a wait of a minute or more between steps gets a row of its own.
+  // 3. Step by step, under a heading per round (the build, then each fix round): when each step started (a merge:
+  // when it merged, since agent-fleet records no start for it), how long it took and what came of it, in words; a
+  // wait of a minute or more between steps gets a row of its own.
   stepTable(t, b, tl) {
     const all = tl.rounds.flatMap((r) => r.steps), keep = tl.rounds.slice(-6), earlier = tl.rounds.length - keep.length;
     const result = (x, i) => {
@@ -506,7 +507,7 @@ export const ViewsMethods = {
         const [text, color] = result(x, i);
         rows.push(h_flex().id(`st-${b.id}-${i}`).gap(8).items_center()
           .tooltip(`${x.step}${recheck ? ": checked again after a rebase onto the newer epic branch" : ""}${x.model ? `\n${x.runtime ?? ""}/${x.model}` : ""}${x.cost ? `  $${x.cost.toFixed(2)}` : ""}`)
-          .child(cell(40, hm(x.start), t.dim))
+          .child(cell(40, hm(x.step === "merge" ? x.to : x.start), t.dim))
           .child(h_flex().w(84).flex_none().gap(5).items_center().child(swatch(t, phaseOf(x.step)).w(6))
             .child(div().text_size(TYPE.label).text_color(t.foreground).child(recheck ? "re-check" : x.step)))
           .child(cell(40, x.step === "merge" ? "" : dur(x.to - x.start), t.muted, true))

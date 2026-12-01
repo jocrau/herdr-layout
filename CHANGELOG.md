@@ -7,6 +7,8 @@ First version: the `workbench` layout with `file-browser` (âŒ˜O), `git-graph` (â
 `tabs-graph`, `usage-status` and `sidebar-footer`, and one keymap across the
 dialogs and the fleet pane.
 
+- fleet-board: a bead's merge row says when it merged. It showed the step before's end (agent-fleet records no
+  start for a merge), so a merge after a three-hour wait for approval read as the time the review ended.
 - The blue line follows the keyboard: a board or the file panel drops it when you click into a terminal,
   within 50 ms.
 - fleet-board, pr-board: a click anywhere on the board gives it the keyboard and its blue line.
