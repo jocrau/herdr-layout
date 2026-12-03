@@ -7,6 +7,27 @@ First version: the `workbench` layout with `file-browser` (⌘O), `git-graph` (�
 `tabs-graph`, `usage-status` and `sidebar-footer`, and one keymap across the
 dialogs and the fleet pane.
 
+- Herdr 0.1.19: pane headers come from `pane-head` (from Herdr's new `sheet-pane`): the program and its agent's
+  state, on the program's own background colour (a full-screen app and its header read as one), split, zoom and
+  close on hover at the right end. Panes you're not in fade a little. The status bar stays: it already says where the
+  focused pane is. No rounded corners.
+- git-graph: Delete branch… offers to delete its remote branch too, and Delete remote branch… the local branch of
+  its name. The tick is on only when nothing is lost or closed: the remote branch's PR merged or every commit of it in
+  the base; the local branch with no commit the remote lacks. An open PR (named), commits merged nowhere, the
+  default branch, or a branch checked out somewhere: unticked or not offered. Remove worktree… ticks its remote
+  branch by the same rule. The side you picked goes first; if the other side can't go, it's kept and the toast says why.
+- fleet-board: Lanes draws a bead's wait to merge after review, up to now: the merge colour while its merge train's
+  check runs (or GitHub's checks), dimmed while it waits for the next train; before, it looked idle.
+- fleet-board: c shows the selected bead's dependency tree (what blocks it, what it blocks; `bd dep tree`) in
+  the tail's place; c or esc closes it.
+- beads-view: a bead's details list the beads it blocks ("blocks", after "blocked by"), so its
+  dependencies read both ways.
+- git-graph: no more flicker while scrolling a history with many lanes: each row's lines are drawn once and
+  kept, and the rows below are prepared ahead (a frame took up to 70 ms rebuilding them, and the rows went blank).
+- git-graph: the graph stays on screen while a new folder is read (a terminal cd-ing within the repository,
+  focus passing through the space's folder) instead of going blank; another repository replaces it once read.
+- file-browser: closed and opened again, it is back on the file, cursor and folders you left in that repository;
+  `P` at the repository's top starts afresh.
 - The blue line follows the keyboard: a board or the file panel drops it when you click into a terminal,
   within 50 ms.
 - fleet-board, pr-board: a click anywhere on the board gives it the keyboard and its blue line.

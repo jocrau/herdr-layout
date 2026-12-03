@@ -41,7 +41,9 @@ Left to right:
 2. **Work column**: the **tab bar** (`tabs-graph`, 42 px: the tabs with + right after them, then icon links that
    open the file browser, git graph and beads and show or hide the PR and fleet columns); the terminal area; on the right a
    hidden **side panel** (368 px, 280–900; ⌘⌥O or the `tabs-graph.files` / `.changes` commands; a `side-header`
-   header with Preview · Changes tabs and a ×) stacking `file-browser` and Herdr's `changes`; the
+   header with Preview · Changes tabs and a ×) stacking `file-browser` and Herdr's `changes`; each
+   pane's header (`pane-head`, 30 px: the program and its agent state on the program's background, split, zoom and
+   close on hover; panes you're not in veiled 15 %); the
    **status bar** (`usage-status`, 28 px) with Claude usage on the right when available.
 Side columns (the side panel, the PR column, the fleet column) are open one at a time: opening one closes the
 other. They close the same three ways: the × at the right of
@@ -214,7 +216,7 @@ search `/`, clear `⌫`; switch pane `⇥`; help `?` (any key closes it). Esc cl
 
 ## Built from
 
-Layout (`layouts/workbench.json`, from Herdr's `main` 0.1.13):
+Layout (`layouts/workbench.json`, from Herdr's `main` 0.1.13, pane header and veil from 0.1.19):
 
 ```
 root row
@@ -228,7 +230,7 @@ popups), `new-space` (Herdr's `prompt`; ⌘N and the spaces list's +: asks a nam
 with that name for the space and its tab and `claude --remote-control <name>`), `space-agents` (Herdr's `agents`), `tabs-graph` (Herdr's `tabs`; commands
 `tabs-graph.files`, `tabs-graph.changes`; its links as icons: the dialogs, then the side columns;
 one side column at a time; the wheel switches tabs one per notch, a sideways swipe scrolls them),
-`side-header` (the side panel's header: its views as tabs and a ×), `usage-status` (Herdr's `workspace-status`),
+`side-header` (the side panel's header: its views as tabs and a ×), `usage-status` (Herdr's `workspace-status`), `pane-head` (Herdr's `sheet-pane`),
 `file-browser` (its own `main.js` subclassing the viewer from linziyanleo's preview-plus (MIT), copied in as `viewer.js` and its renderers),
 `git-graph` (rabeeh-ta, MIT; `mod.json` overlay dialog; `graph.js` holds the Graph's lifecycle, its methods are
 mixed in from `table.js`, `review.js`, `pickers.js` and `manygit.js`, with `reads.js`, `tools.js` and

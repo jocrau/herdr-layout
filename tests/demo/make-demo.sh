@@ -231,9 +231,9 @@ home() { # the demo's Herdr home: this repository's layout, mods and keys
   [ -d "$own/themes" ] && mkdir -p "$HERDR_APP_HOME/themes" && cp "$own"/themes/*.json "$HERDR_APP_HOME/themes/" 2>/dev/null || true
   # Welcomed already: a fresh home otherwise opens Herdr's welcome screen over everything (and over dialogs).
   python3 -I -c 'import json,os,sys; p=sys.argv[1]; s=json.load(open(p)) if os.path.exists(p) else {}; "frame.welcomed" in s or json.dump({**s, "frame.welcomed": "skipped"}, open(p, "w"))' "$HERDR_APP_HOME/shared.json"
-  # And on your version already, so no "Updated to …" toast: the version from your own home.
-  [ -f "$HERDR_APP_HOME/update-notes.json" ] || [ ! -f "$own/update-notes.json" ] \
-    || python3 -I -c 'import json,sys; v=json.load(open(sys.argv[1])).get("last_run"); v and json.dump({"last_run": v, "presented": []}, open(sys.argv[2], "w"))' "$own/update-notes.json" "$HERDR_APP_HOME/update-notes.json"
+  # And on your version already, with its notes seen, so no "Updated to …" toast or What's new dialog: your own
+  # home's state, copied again on every up (an older copy shows the dialog after a Herdr update).
+  [ ! -f "$own/update-notes.json" ] || cp "$own/update-notes.json" "$HERDR_APP_HOME/update-notes.json"
 }
 
 do_() { "$APP" do "$@" >/dev/null; }

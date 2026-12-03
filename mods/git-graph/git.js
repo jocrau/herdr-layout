@@ -419,9 +419,17 @@ function repoMenu(r, ctx) {
 // only its branch has (null: unknown), and `remote`, its upstream still on the remote ({ remote, branch,
 // pr: { number, state } | null }, else null). The branch goes too by default, unless it has commits of its
 // own still on no remote (a gone upstream reads as merged on GitHub, a squash merge perhaps). The remote
-// branch never by default: it's shared, and deleting an open PR's branch closes the PR.
+// branch: see remoteTick.
 const prNote = (pr) => !pr ? "" : pr.state === "OPEN" ? ` (PR #${pr.number} is open and would close)`
   : pr.state === "MERGED" ? ` (PR #${pr.number} is merged)` : ` (PR #${pr.number} is closed)`;
+// The other side of a branch being deleted, the same in Remove worktree… and Delete branch…: the remote branch
+// (act.js remoteOf: { remote, branch, pr, base, ahead }, never the remote's default branch). Ticked only when
+// deleting it loses nothing and closes nothing: its PR merged, or (no open PR) every commit of it in the base.
+// An open PR's branch, a closed PR's or one with commits merged nowhere stays unless ticked: it's shared.
+const remoteNote = (r) => r.pr ? prNote(r.pr) : r.ahead === 0 ? ` (merged into ${r.base})`
+  : r.ahead > 0 ? ` (${r.ahead === 1 ? "1 commit" : `${r.ahead} commits`} not in ${r.base})` : "";
+export const remoteTick = (r) => ({ id: "remoteBranch", label: `Also delete ${r.remote}/${r.branch}${remoteNote(r)}`,
+  value: r.pr?.state === "MERGED" || (!r.pr && r.ahead === 0) });
 export function removeDialog(a, ctx) {
   const root = ctx.mainRoot ?? ctx.root, where = a.path.startsWith(`${root}/`) ? a.path.slice(root.length + 1) : a.path;
   const known = Number.isInteger(a.unmerged), gone = Boolean(ctx.tracking?.[a.name]?.gone);
@@ -431,7 +439,7 @@ export function removeDialog(a, ctx) {
     checks: [
       // Known: -D, as the label says what's lost; unknown: -d, which keeps an unmerged branch.
       { id: known ? "branchForce" : "branch", label: `Delete the branch ${a.name} too${lost}`, value: !lost || gone },
-      ...(a.remote ? [{ id: "remoteBranch", label: `Also delete ${a.remote.remote}/${a.remote.branch}${prNote(a.remote.pr)}`, value: false }] : []),
+      ...(a.remote ? [remoteTick(a.remote)] : []),
       ...(a.custom || a.dirty === 0 ? [] : [{ id: "force", label: a.dirty ? `Discard ${a.dirty === 1 ? "its uncommitted change" : `its ${a.dirty} uncommitted changes`}` : "Discard uncommitted changes, if any", value: false }])],
     confirm: "Remove", danger: true };
 }
@@ -450,9 +458,18 @@ export function dialogFor(action, ctx) {
     case "addTag": return { title: "Add tag", detail: `At commit ${a.short}.`,
       inputs: [{ id: "name", label: "Tag name", value: "" }, { id: "message", label: "Message (makes an annotated tag)", value: "", optional: true }], confirm: "Add tag" };
     case "renameBranch": return { title: "Rename branch", detail: `Rename ${a.name}.`, inputs: [{ id: "name", label: "New name", value: a.name }], confirm: "Rename" };
+    // The other side too (act.js prepareDelete read it): the remote branch (remoteTick), or the local branch of
+    // that name, ticked when it has no commit the remote branch lacks; never one checked out somewhere.
     case "deleteBranch": return { title: "Delete branch", detail: `Delete the local branch ${a.name}?`,
-      checks: [{ id: "force", label: "Force delete, even if it isn't merged", value: false }], confirm: "Delete", danger: true };
-    case "deleteRemoteBranch": return { title: "Delete remote branch", detail: `Delete ${a.branch} on ${a.remote}? This changes the remote for everyone who uses it.`, confirm: "Delete", danger: true };
+      checks: [{ id: "force", label: "Force delete, even if it isn't merged", value: false }, ...(a.remote ? [remoteTick(a.remote)] : [])], confirm: "Delete", danger: true };
+    case "deleteRemoteBranch": {
+      const l = a.local, known = Number.isInteger(l?.unpushed);
+      const lost = known && l.unpushed > 0 ? ` (${l.unpushed === 1 ? "its commit never pushed is" : `its ${l.unpushed} commits never pushed are`} lost)` : "";
+      return { title: "Delete remote branch", detail: [`Delete ${a.branch} on ${a.remote}? This changes the remote for everyone who uses it.`,
+        a.pr?.state === "OPEN" && `PR #${a.pr.number} is open and would close.`].filter(Boolean).join("\n"),
+        checks: l ? [{ id: known ? "localForce" : "local", label: `Also delete the local branch ${a.branch}${lost}`, value: known && !lost }] : [],
+        confirm: "Delete", danger: true };
+    }
     case "deleteTag": return { title: "Delete tag", detail: `Delete the local tag ${a.name}?`, confirm: "Delete", danger: true };
     case "merge": return { title: "Merge", detail: `Merge ${a.what} into ${cur}?`,
       checks: [{ id: "noff", label: "Create a merge commit, even when it could fast-forward", value: true }], confirm: "Merge" };
@@ -535,7 +552,8 @@ export function commandsFor(a, v = {}, ctx = {}) {
   if (names.includes(a.type) && !refName(a.name)) throw new Error("Invalid ref name");
   if (["merge", "rebase"].includes(a.type) && !refName(a.ref)) throw new Error("Invalid ref name");
   if (a.type === "deleteRemoteBranch" && (!refName(a.remote) || !refName(a.branch))) throw new Error("Invalid remote branch");
-  if (a.type === "removeWorktree" && v.remoteBranch && (!refName(a.remote?.remote) || !refName(a.remote?.branch) || !ctx.remotes?.includes(a.remote.remote))) throw new Error("Invalid remote branch");
+  if (["removeWorktree", "deleteBranch"].includes(a.type) && v.remoteBranch && (!refName(a.remote?.remote) || !refName(a.remote?.branch) || !ctx.remotes?.includes(a.remote.remote))) throw new Error("Invalid remote branch");
+  if (a.type === "deleteRemoteBranch" && (v.local || v.localForce) && (!ctx.branches?.includes(a.branch) || a.branch === ctx.current || worktreeOf(ctx, a.branch))) throw new Error("That local branch is checked out or gone");
   if (["checkoutRemote", "createBranch", "addTag", "renameBranch"].includes(a.type) && !refName(String(v.name ?? "").trim())) throw new Error("Invalid ref name");
   if (["push", "pushTag"].includes(a.type) && (!refName(v.remote) || !ctx.remotes?.includes(v.remote))) throw new Error("Invalid remote");
   if (a.type === "reset" && !["soft", "mixed", "hard"].includes(v.mode)) throw new Error("Invalid reset mode");
@@ -566,9 +584,10 @@ export function commandsFor(a, v = {}, ctx = {}) {
       : v.where === "here" ? ["checkout", "-b", name, a.hash] : ["branch", name, a.hash]];
     case "addTag": return [message ? ["tag", "-a", name, "-m", message, a.hash] : ["tag", name, a.hash]];
     case "renameBranch": return [["branch", "-m", a.name, name]];
-    case "deleteBranch": return [deleteBranchArgs(a.name, v.force)];
+    // The side asked for first (a refusal leaves both); the other side after (a refusal there keeps it, said).
+    case "deleteBranch": return [deleteBranchArgs(a.name, v.force), ...(v.remoteBranch ? [["push", a.remote.remote, "--delete", `refs/heads/${a.remote.branch}`]] : [])];
     // Full ref names: a tag of the same name can't be what's deleted or pushed.
-    case "deleteRemoteBranch": return [["push", a.remote, "--delete", `refs/heads/${a.branch}`]];
+    case "deleteRemoteBranch": return [["push", a.remote, "--delete", `refs/heads/${a.branch}`], ...(v.local || v.localForce ? [deleteBranchArgs(a.branch, v.localForce)] : [])];
     case "deleteTag": return [["tag", "-d", a.name]];
     case "merge": return [["merge", "--no-edit", ...(v.noff ? ["--no-ff"] : []), a.ref]];
     case "rebase": return [["rebase", a.ref]];
@@ -614,8 +633,8 @@ export function doneText(a, v = {}) {
     case "createBranch": return v.where === "worktree" ? `Created ${name} in ${WORKTREES}/${name.replaceAll("/", "-")}` : v.where === "here" ? `Created and checked out ${name}` : `Created branch ${name}`;
     case "addTag": return `Tagged ${a.short} as ${name}`;
     case "renameBranch": return `Renamed ${a.name} to ${name}`;
-    case "deleteBranch": return `Deleted branch ${a.name}`;
-    case "deleteRemoteBranch": return `Deleted ${a.name}`;
+    case "deleteBranch": return `Deleted branch ${a.name}${v.remoteBranch && !a.kept ? ` and ${a.remote.remote}/${a.remote.branch}` : ""}`;
+    case "deleteRemoteBranch": return `Deleted ${a.name}${(v.local || v.localForce) && !a.kept ? ` and the local branch ${a.branch}` : ""}`;
     case "deleteTag": return `Deleted tag ${a.name}`;
     case "merge": return `Merged ${a.what}`;
     case "rebase": return `Rebased on ${a.what}`;

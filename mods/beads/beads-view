@@ -452,11 +452,31 @@ def stamp(issue, issues):
 
     Not just updated_at: bd leaves that alone when labels change, or when a
     blocker or the parent changes status or title, which the pane also shows.
-    A related bead missing from `issues` (closed, in the open view) counts too."""
+    A related bead missing from `issues` (closed, in the open view) counts too,
+    and so do the beads waiting on this one (its `blocks` group)."""
     related = [(d.get("depends_on_id"), issues.get(d.get("depends_on_id"), {}).get("status"),
                 issues.get(d.get("depends_on_id"), {}).get("title"))
                for d in issue.get("dependencies") or []]
-    return hashlib.sha1(json.dumps([issue, related], sort_keys=True).encode()).hexdigest()[:12]
+    waiting = waiting_index(issues).get(issue.get("id"), [])
+    return hashlib.sha1(json.dumps([issue, related, waiting], sort_keys=True).encode()).hexdigest()[:12]
+
+
+_WAITING = (None, {})  # the listing the index was built from, and the index
+
+
+def waiting_index(issues):
+    """Bead ID -> [id, status, title] of the listed beads it blocks. Built once
+    per listing: stamp runs for every row, and a scan each time would be slow."""
+    global _WAITING
+    if _WAITING[0] is not issues:
+        index = {}
+        for other in issues.values():
+            for d in other.get("dependencies") or []:
+                if (d.get("type") or d.get("dependency_type")) == "blocks":
+                    index.setdefault(d.get("depends_on_id"), []).append(
+                        [other.get("id"), other.get("status"), other.get("title")])
+        _WAITING = (issues, index)
+    return _WAITING[1]
 
 
 def detail_path(bead_id, bead_stamp="", width=""):
@@ -662,6 +682,19 @@ def priority_text(priority):
     return f"{PRIORITY_COLOR.get(priority, '')}P{priority}{RESET}"
 
 
+def dependents(issue):
+    """The beads waiting on this one (their dependency on it is `blocks`). bd
+    show only counts dependents, so they come from `bd dep list`, and only
+    when there are any."""
+    if not issue.get("dependent_count"):
+        return []
+    try:
+        found = json.loads(bd("dep", "list", issue["id"], "--direction=up", "-t", "blocks", "--json") or "[]")
+    except ValueError:
+        return []
+    return [d for d in found or [] if isinstance(d, dict) and d.get("id")]
+
+
 def ref(dep, room, prefix):
     """Another bead: status, short ID, title; a done one dimmed."""
     status, short = dep.get("status", ""), short_id(dep["id"], "", prefix)
@@ -671,10 +704,11 @@ def ref(dep, room, prefix):
     return f"{STATUS_COLOR.get(status, '')}{STATUS_SYMBOL.get(status, '')}{RESET} {BOLD}{short}{RESET}  {title}"
 
 
-def relation_rows(issue, room, prefix):
+def relation_rows(issue, room, prefix, waiting=()):
     """(key, value) rows for the parent and the other related beads; the key
     only on a group's first row. Open blockers first: they are what keeps
-    the bead from starting."""
+    the bead from starting. `waiting` are the beads this one blocks (from
+    dependents()); they follow the blockers, open ones first as well."""
     deps, rows = issue.get("dependencies") or [], []
     parent = next((d for d in deps if d.get("dependency_type") == "parent-child"), None)
     if parent:
@@ -684,7 +718,12 @@ def relation_rows(issue, room, prefix):
         kind = dep.get("dependency_type") or ""
         if kind != "parent-child":
             groups.setdefault("blocked by" if kind == "blocks" else kind.replace("-", " "), []).append(dep)
-    for key, group in groups.items():
+    groups = list(groups.items())
+    if waiting:
+        # Right after "blocked by" (first, without blockers), so the chain reads both ways in one place.
+        at = next((i + 1 for i, (key, _) in enumerate(groups) if key == "blocked by"), 0)
+        groups.insert(at, ("blocks", sorted(waiting, key=lambda d: d.get("status") == "closed")))
+    for key, group in groups:
         for i, dep in enumerate(group):
             rows.append((key if i == 0 else "", ref(dep, room, prefix)))
     return rows
@@ -708,7 +747,7 @@ def detail(bead_id, width=80):
     if issue.get("assignee"):
         facts.append(f"@{issue['assignee']}")
     row("status", "   ".join(facts))
-    for key, value in relation_rows(issue, room, prefix):
+    for key, value in relation_rows(issue, room, prefix, dependents(issue)):
         row(key, value)
     # Labels by namespace, one line each (`owner  alice`), plain ones first.
     labels = sorted(issue.get("labels") or [])
@@ -1149,6 +1188,7 @@ class Editor:
         self.by_name = {f.name: f for f in self.fields}
         self.focus, self.top, self.follow, self.message = 0, 0, True, ""
         self.overwrite = False  # a second Ctrl-S after a "changed meanwhile" warning
+        self.waiting = dependents(issue)  # read once: draw runs on every key
 
     @property
     def current(self):
@@ -1202,7 +1242,7 @@ class Editor:
         if self.issue.get("assignee"):
             row.append((x + len(self.issue.get("issue_type", "")) + 3, "@" + self.issue["assignee"], ""))
         rows.append(row)
-        for name, value in relation_rows(self.issue, max(width - KEY_WIDTH, 20), prefix):
+        for name, value in relation_rows(self.issue, max(width - KEY_WIDTH, 20), prefix, self.waiting):
             rows.append([key(name), (KEY_WIDTH, value, "")])
         labels = self.by_name["labels"]
         text(labels, KEY_WIDTH, lead=[key("labels", labels)], placeholder="none")

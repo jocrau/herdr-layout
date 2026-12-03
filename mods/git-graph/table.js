@@ -2,7 +2,7 @@
 // The graph table: rows, labels, columns, header and toolbar, the cursor, search, menus. Mixed into Graph.
 import { div, svg, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, v_virtual_list, Input } from "gpui-base";
-import { settings, props, setShared, openOverlay, home, notify, run } from "herdr";
+import { settings, theme, props, setShared, openOverlay, home, notify, run } from "herdr";
 import { LABEL, hitLabel, hitChip, menuFor, menuHeight, fastForwardable, worktreeOf, splitRemote } from "./git.js";
 import { perform, openDialog, goToWorktree, checkoutNow } from "./act.js";
 import { icon } from "./menu.js";
@@ -389,23 +389,50 @@ export const TableMethods = {
     cx.notify();
   },
 
-  graphCell(row, commit, colors, t, width) {
-    const x = (lane) => PAD + lane * LANE + LANE / 2, y = (v) => v * this.rowH(), paths = new Map();
-    // Elements are scaled by the zoom; before Herdr 0.1.12 a list's paint_path wasn't, so the lines scale to match the dots.
-    const z = this.pathScale(), px = (lane) => x(lane) * z, py = (v) => y(v) * z;
+  // Local change: a row's lines are built once and kept (a built path is immutable and paints again as it is):
+  // rebuilding every visible row's paths on each scroll frame took up to 70 ms in a many-lane history, and the
+  // list drew empty for those frames. warmPaths builds the rest ahead, a slice at a time, outside the list's layout.
+  rowPaths(row, colors, t) {
+    const z = this.pathScale(), sig = `${z} ${this.rowH()} ${t.dim} ${colors.join(",")}`;
+    if (this.pathRows !== this.rows || this.pathSig !== sig) { this.pathRows = this.rows; this.pathSig = sig; this.pathCache = new Map(); this.pathWarm = 0; }
+    let built = this.pathCache.get(row);
+    if (built) return built;
+    const x = (lane) => (PAD + lane * LANE + LANE / 2) * z, y = (v) => v * this.rowH() * z, paths = new Map();
     // One stroked path per color: a row is a handful of paints, however many lanes cross it.
     for (const [a, ya, b, yb, c, dashed] of row.segments) {
       const color = dashed ? t.dim : colors[c % colors.length], key = `${color}${dashed ? "-" : ""}`;
       let p = paths.get(key)?.p ?? (dashed ? PathBuilder.stroke(1.5 * z).dash_array([3 * z, 3 * z]) : PathBuilder.stroke(1.5 * z));
-      p = p.move_to(px(a), py(ya));
-      if (a === b) p = p.line_to(px(b), py(yb));
-      else { const mid = (py(ya) + py(yb)) / 2; p = p.cubic_bezier_to(px(b), py(yb), px(a), mid, px(b), mid); }
+      p = p.move_to(x(a), y(ya));
+      if (a === b) p = p.line_to(x(b), y(yb));
+      else { const mid = (y(ya) + y(yb)) / 2; p = p.cubic_bezier_to(x(b), y(yb), x(a), mid, x(b), mid); }
       paths.set(key, { p, color });
     }
+    built = [...paths.values()].map(({ p, color }) => ({ path: p.build(), color }));
+    this.pathCache.set(row, built);
+    return built;
+  },
+
+  // Builds the paths of the rows not drawn yet, 60 rows a tick, so scrolling finds them built.
+  warmPaths(cx) {
+    if (this.pathWarming || !this.rows?.length || (this.pathRows === this.rows && this.pathWarm >= this.rows.length)) return;
+    this.pathWarming = true;
+    cx.timer.after(30, (cx) => {
+      this.pathWarming = false;
+      const t = theme(), colors = laneColors(t);
+      this.rowPaths(this.rows[0], colors, t); // resets the cache if the rows or the look changed
+      const end = Math.min(this.rows.length, this.pathWarm + 60);
+      for (let i = this.pathWarm; i < end; i++) this.rowPaths(this.rows[i], colors, t);
+      this.pathWarm = end;
+      this.warmPaths(cx);
+    });
+  },
+
+  graphCell(row, commit, colors, t, width) {
+    const x = (lane) => PAD + lane * LANE + LANE / 2;
     const color = commit.uncommitted ? t.dim : colors[row.lane % colors.length];
     const dot = div().absolute().left(x(row.lane) - 4).top(this.rowH() / 2 - 4).size(8).rounded(4);
     return div().relative().flex_none().w(width).h(this.rowH()).overflow_hidden()
-      .children([...paths.values()].map(({ p, color }) => window.paint_path(p.build(), color).absolute().top(0).left(0).size_full()))
+      .children(this.rowPaths(row, colors, t).map(({ path, color }) => window.paint_path(path, color).absolute().top(0).left(0).size_full()))
       // HEAD is a ring, as in Git Graph; uncommitted changes a gray one.
       .child(commit.head || commit.uncommitted ? dot.bg(t.background).border(2).border_color(color) : dot.bg(color));
   },

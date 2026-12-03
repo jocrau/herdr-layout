@@ -1,0 +1,26 @@
+# The fleet dialog: c shows the selected bead's dependency tree in the tail's place; esc (or c again) closes it,
+# and a tail that was open shows again. Nothing moves when it opens over the tail (the same height).
+close fleet-board  # a fresh board: nothing open from an earlier run
+open fleet-board
+until fleet-board rows != 0
+press fleet-board 1 g
+expect sel != null
+press fleet-board c
+expect deps == true
+press fleet-board c
+expect deps == false
+press fleet-board w
+expect tail == true
+still fleet-board c
+expect deps == true
+expect tail == true
+press fleet-board escape
+expect deps == false
+expect tail == true
+expect shown == true
+press fleet-board c
+press fleet-board w
+expect deps == false
+expect tail == true
+press fleet-board w
+expect tail == false

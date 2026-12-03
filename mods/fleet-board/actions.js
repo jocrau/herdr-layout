@@ -7,8 +7,9 @@ import { wordsOf, readOnly, shq, graph, asks } from "./model.js";
 
 // A bead's actions by key, the same on every bead (as pr-board's VERB_KEYS): approve a, resume f (another fix
 // round, as fix), drop i (as ignore), session t (its agent tab), tail w, PR o (on GitHub), diff d (as the PR view),
-// gate v, beads b; p goes to the answer field. space runs the first action.
-export const ACTION_KEYS = { approve: "a", resume: "f", drop: "i", session: "t", gate: "v", tail: "w", pr: "o", diff: "d", beads: "b" };
+// gate v, beads b, deps c (its chain: what blocks it, what it blocks); p goes to the answer field. space runs the
+// first action.
+export const ACTION_KEYS = { approve: "a", resume: "f", drop: "i", session: "t", gate: "v", tail: "w", pr: "o", diff: "d", beads: "b", deps: "c" };
 
 // What the bead's row says while a gate's command runs, and what the question adds about when it goes on.
 const DOING = { resume: "Resuming", approve: "Approving", drop: "Dropping", retry: "Retrying" };
@@ -130,6 +131,7 @@ export const ActionsMethods = {
     const range = this.diffRange(b);
     if (range) out.push({ label: "diff", key: ACTION_KEYS.diff, tip: `${range.title}\nin the git graph: ${range.base}...${range.head}`, go: () => this.openDiff(range) });
     out.push({ label: "beads", key: ACTION_KEYS.beads, tip: "Show it in the beads view (b), with its details", go: () => this.inBeads(b) });
+    out.push({ label: "deps", key: ACTION_KEYS.deps, tip: `What blocks it and what it blocks, at the bottom of the pane (c)\nbd dep tree ${b.id} --direction=both`, go: () => this.showDeps(b) });
     return out;
   },
 
@@ -149,6 +151,11 @@ export const ActionsMethods = {
     if (url.startsWith("https://")) await exec("open", [url]);
     else notify({ title: `PR #${n}`, body: (r?.stderr || "gh couldn't say where it is").trim().slice(0, 300), level: "error", timeout: 8000 });
   },
+
+  // c: the dependency tree at the bottom, in the tail's place (it follows the selection as the tail does);
+  // c again, or esc, closes it, and a tail that was open shows again.
+  showDeps(b) { this.selId = b.id; this.depsOn = true; },
+  toggleDeps(b) { if (this.depsOn) this.depsOn = false; else this.showDeps(b); },
 
   // The beads view (⌘⇧B) on this bead: its tree unfolded to it, its details open (on the fleet's machine).
   async inBeads(b) {

@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { dur, timeline, graph, shortener, natural, wordsOf, readOnly, shq, gateText, fixRounds, tipText, fleetTailLines, clampWindow, zoomWindow, panWindow, waveRanges, waveWindow, nextWave, MIN_WINDOW } from "../../mods/fleet-board/model.js";
+import { dur, timeline, graph, shortener, natural, wordsOf, readOnly, shq, gateText, fixRounds, tipText, fleetTailLines, clampWindow, zoomWindow, panWindow, waveRanges, waveWindow, nextWave, MIN_WINDOW, mergeWait } from "../../mods/fleet-board/model.js";
 import { normalize, gatesOf, summarize, runKey, parseRuns, parseSnapshot, failure, changedRepos, relevant, stateRoot, epicPhase, statusOf, currentStatus, followupCounts } from "../../mods/fleet-board/snapshot.js";
 
 const T = (min) => new Date(Date.UTC(2026, 10, 16, 10, min)).toISOString();
@@ -298,4 +298,24 @@ test("waves: each one's time from its steps, a window around it, and the one bef
   assert.equal(nextWave(r, 30 * m, -1), 1);
   assert.equal(nextWave(r, 30 * m, 1), 3);
   assert.equal(nextWave(r, 50 * m, 1), null);
+});
+
+test("Lanes: a bead waiting to merge has a bar from its last step to now (next train, in a train, CI)", () => {
+  const m = (min) => min * 60_000;
+  const reviewed = [{ step: "implement", round: 0, wave: 9, start: m(0), end: m(10), outcome: "done" },
+    { step: "review", round: 0, wave: 9, start: m(12), end: m(20), outcome: "pass" }];
+  const next = mergeWait({ state: "queued", step: "merge", train: { with: ["x.13"], status: "waits for the next train" }, history: reviewed }, m(30));
+  assert.deepEqual({ from: next.from, to: next.to, kind: next.kind }, { from: m(20), to: m(30), kind: "next" });
+  assert.equal(next.text, "waits for the next train (x.13: check running)");
+  const train = mergeWait({ state: "queued", step: "merge", train: { with: [], status: "check running" }, history: reviewed }, m(30));
+  assert.equal(train.kind, "train");
+  assert.equal(train.text, "in train, check running");
+  // Queued at the merge with no train said (a coordinator that doesn't hold it yet): still waiting to merge.
+  assert.equal(mergeWait({ state: "queued", step: "merge", history: reviewed }, m(30)).kind, "next");
+  const ci = mergeWait({ state: "waiting for CI", waiting_on: "checks running: test", history: [...reviewed, { step: "merge", start: m(22), end: null }] }, m(30));
+  assert.deepEqual([ci.kind, ci.from, ci.text], ["ci", m(22), "waiting for CI: checks running: test"]);
+  // Unchanged: merged beads, beads queued at another step, and a bead with nothing run yet draw no wait.
+  assert.equal(mergeWait({ state: "done", step: "merge", merged_ref: "abc", history: [...reviewed, { step: "merge", start: m(20), end: m(21), outcome: "merged" }] }, m(30)), null);
+  assert.equal(mergeWait({ state: "queued", step: "review", history: reviewed }, m(30)), null);
+  assert.equal(mergeWait({ state: "queued", step: "merge", history: [] }, m(30)), null);
 });

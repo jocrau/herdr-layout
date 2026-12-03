@@ -206,6 +206,24 @@ export function natural(a, b) {
   }
   return x.length - y.length;
 }
+// A bead between its last step and its merge, as Lanes draws it from that step's end to `head`, or null:
+//   "ci": waiting for CI on its PR (from its merge step's start when it has one);
+//   "train": in a merge train whose check runs (`train.status` anything but waiting for the next one);
+//   "next": waiting for a train (queued at the merge step: agent-fleet holds it for the next train).
+export const NEXT_TRAIN = "waits for the next train";
+export function mergeWait(b, head) {
+  const ci = b.state === "waiting for CI";
+  if (!ci && !(b.state === "queued" && !b.merged_ref && (b.step === "merge" || b.train))) return null;
+  const lastEnd = Math.max(0, ...b.history.map((h) => h.end ?? h.start).filter(Number.isFinite));
+  const from = (ci ? b.history.filter((h) => h.step === "merge").at(-1)?.start : null) ?? (lastEnd || null);
+  if (!from || from >= head) return null;
+  const kind = ci ? "ci" : b.train && b.train.status !== NEXT_TRAIN ? "train" : "next";
+  const others = (b.train?.with ?? []).join(", ");
+  const text = kind === "ci" ? `waiting for CI${b.waiting_on ? `: ${b.waiting_on}` : ""}`
+    : kind === "train" ? `in train${others ? ` with ${others}` : ""}, ${b.train.status || "check running"}`
+    : `${NEXT_TRAIN}${others ? ` (${others}: check running)` : ""}`;
+  return { from, to: head, kind, text };
+}
 export const mergedAt = (b) => b.history.filter((h) => h.step === "merge" && h.end).at(-1)?.end ?? 0;
 
 // Text for a tooltip: wrapped on word boundaries, at most a few lines (shared: lib/tiptext.js).

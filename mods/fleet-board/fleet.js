@@ -38,6 +38,13 @@ export async function fleetExec(command, args, { cwd, timeout } = {}) {
   return exec("/usr/bin/env", [...(w.path ? [`PATH=${w.path}`] : []), cmd, ...args], { cwd, timeout, on: w.on });
 }
 
+// `bd` (beads) where the fleet lives, in `cwd`: there with that machine's login PATH, here with Homebrew's and
+// ~/.local/bin in front (a mod's exec has neither). { code, stdout, stderr }.
+export async function bdExec(args, { cwd, timeout } = {}) {
+  if (await fleetMachine()) return fleetExec("bd", args, { cwd, timeout });
+  return exec("/bin/sh", ["-c", 'PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH" exec "$@"', "sh", "bd", ...args], { cwd, timeout });
+}
+
 // A shell line in a terminal where the fleet lives, staying open with a shell when it ends (zsh here, as before;
 // there that machine's own login shell): the argv for terminal.open or tab.new.
 export async function shellArgv(line) {

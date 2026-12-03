@@ -23,5 +23,5 @@ test("a parked bead's actions carry their keys; one without a key (an unknown ga
   ] } };
   const self = { busyOn: () => false, diffRange: () => ({ title: "t", base: "a", head: "b" }), confirm: null };
   const got = ActionsMethods.actions.call(self, b).map((a) => [a.label, a.key]);
-  assert.deepEqual(got, [["resume", "f"], ["approve", "a"], ["poke", null], ["gate", "v"], ["tail", "w"], ["PR #12", "o"], ["diff", "d"], ["beads", "b"]]);
+  assert.deepEqual(got, [["resume", "f"], ["approve", "a"], ["poke", null], ["gate", "v"], ["tail", "w"], ["PR #12", "o"], ["diff", "d"], ["beads", "b"], ["deps", "c"]]);
 });

@@ -63,18 +63,21 @@ export async function executeAction(action, values, ctx, exec) {
   }
   // Git has no transaction spanning these commands and other terminals. This
   // preflight detects an already changed context; it cannot lock out future edits.
-  let moved, failed, kept; // fast-forward all's branches, each on its own; what Remove worktree kept
+  let moved, failed, kept; // fast-forward all's branches, each on its own; what Remove worktree / a delete kept
+  // Past its first step, an action that deletes both sides goes on: what can't go is kept and said.
+  const goesOn = (i) => (action.type === "removeWorktree" && (i > 0 || action.custom)) || (["deleteBranch", "deleteRemoteBranch"].includes(action.type) && i > 0);
   for (const [i, args] of commands.entries()) {
     const result = await (networked(args) ? remoteGit(args) : git(args));
     // Local change: the worktree is gone once its removal ran; a branch git won't delete (unmerged
     // commits), or a remote branch the push couldn't delete, is kept and said so, and the rest goes on,
     // rather than failing an action that can't run again.
-    if (result.code !== 0 && action.type === "removeWorktree" && (i > 0 || action.custom)) {
+    if (result.code !== 0 && goesOn(i)) {
+      const name = args[args.length - 1]; // branch -d <name>, push <remote> --delete refs/heads/<branch>
       (kept ??= []).push(args[0] === "push"
-        ? `Kept ${action.remote.remote}/${action.remote.branch}: the push to delete it failed.\n\n${gitError(result)}`
+        ? `Kept ${args[1]}/${name.slice(11)}: the push to delete it failed.\n\n${gitError(result)}`
         : unmerged(result.stderr)
-          ? `Kept the branch ${action.name}: it has commits that aren't merged anywhere. To delete it anyway, right-click it, Delete branch…, and tick "Force delete".`
-          : `Kept the branch ${action.name}: git wouldn't delete it.\n\n${gitError(result)}`);
+          ? `Kept the branch ${name}: it has commits that aren't merged anywhere. To delete it anyway, right-click it, Delete branch…, and tick "Force delete".`
+          : `Kept the branch ${name}: git wouldn't delete it.\n\n${gitError(result)}`);
       continue;
     }
     // Fast-forward all: one branch failing doesn't stop the others; the toast says which moved and which didn't.

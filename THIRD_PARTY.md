@@ -16,9 +16,10 @@ was changed. Modified source files start with a one-line "Modified by …" comme
 | `new-space` | Herdr's built-in `prompt` | Apache-2.0 (Herdr) | yes |
 | `tabs-graph` | Herdr's built-in `tabs` 0.1.13 | Apache-2.0 (Herdr) | yes |
 | `usage-status` | Herdr's built-in `workspace-status` 0.1.13 | Apache-2.0 (Herdr) | yes |
+| `pane-head` | Herdr's built-in `sheet-pane` 0.1.19 | Apache-2.0 (Herdr) | yes |
 | `sidebar-footer` | the footer of Herdr's built-in `workspace-chrome` 0.1.16 | Apache-2.0 (Herdr) | yes |
-| `layouts/workbench.json` | Herdr's `main` layout 0.1.13 | Apache-2.0 (Herdr, [LICENSE-HERDR](LICENSE-HERDR)); changes MIT | yes |
+| `layouts/workbench.json` | Herdr's `main` layout 0.1.13 (pane header settings from 0.1.19) | Apache-2.0 (Herdr, [LICENSE-HERDR](LICENSE-HERDR)); changes MIT | yes |
 
-The layout also uses Herdr's own `workspace-chrome` (the top bar), `changes`, `pane`, `menu`,
+The layout also uses Herdr's own `workspace-chrome` (the top bar), `changes`, `pane` (its icons, for `pane-head`), `menu`,
 `new-menu`, `confirm` and `worktree` mods and their icons. They ship with the Herdr app and are
 not copied here.

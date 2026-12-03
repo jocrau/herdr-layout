@@ -1,7 +1,7 @@
 // Fleet board: the background work: one worker loop (Herdr wakes one sleeping task a mod reliably), the reads,
 // the strip's scan, the tail, the hidden look, the folder watch. Mixed into FleetBoard.
 import { props, panes, spaces, run, watchFolder } from "herdr";
-import { readSnapshot, fleetExec, fleetMachine, readRuns } from "./fleet.js";
+import { readSnapshot, fleetExec, fleetMachine, readRuns, bdExec } from "./fleet.js";
 import { stateRoot, relevant, summarize, changedRepos, runKey } from "./snapshot.js";
 import { IDLE_POLL, REMOTE_POLL, SCAN_EVERY, DIRTY_EVERY, HIDDEN_CHECK, MIN_GAP, TAIL_EVERY } from "./model.js";
 import { shown, load, save, focusedFolder, targetOf, splitTarget } from "./env.js";
@@ -80,6 +80,7 @@ export const SchedulerMethods = {
         if (shown()) {
           if (await this.readStep(cx, gen)) continue;
           if (await this.tailStep(cx)) continue;
+          if (await this.depsStep(cx)) continue;
           if (await this.scanStep(cx)) continue;
           await this.warmStep(cx);
         } else if (!props()?.overlay) await this.lookStep(cx);
@@ -93,7 +94,7 @@ export const SchedulerMethods = {
     const now = Date.now();
     if (this.hidden) return !props()?.overlay && now >= this.nextLook;
     if (this.request && (this.request === "force" || now - this.last >= MIN_GAP)) return true;
-    if (this.tailDue()) return true;
+    if (this.tailDue() || this.depsDue()) return true;
     if (this.warmNext()) return true;
     return now - this.scanAt > SCAN_EVERY || this.dirty.has("*")
       || (this.dirty.size > 0 && now - (this.rescanAt ?? 0) >= DIRTY_EVERY);
@@ -206,7 +207,7 @@ export const SchedulerMethods = {
   // is still at work. Only while the panel is open. True when it read.
   // The bead whose tail is due now, or null.
   tailDue() {
-    const b = this.tailOn ? this.tailBead() : null;
+    const b = this.tailOn && !this.depsOn ? this.tailBead() : null; // the dependency tree in its place: not read
     if (!b || !b.history.length) return null;
     const active = ["running", "parked", "interrupted", "waiting for CI"].includes(b.state);
     return b.id === this.tail.id && (!active || Date.now() - this.tail.at < TAIL_EVERY) ? null : b;
@@ -225,6 +226,29 @@ export const SchedulerMethods = {
     } catch (e) {
       this.tail = { id: b.id, lines: [], at: Date.now(), error: String(e?.message ?? e) };
     }
+    cx.notify();
+    return true;
+  },
+
+  // The dependency tree (c) of the tail's bead: read when that bead changes, and again after each read of the run.
+  depsDue() {
+    const b = this.depsOn ? this.tailBead() : null;
+    return b && (this.deps?.id !== b.id || this.deps.of !== this.s) ? b : null;
+  },
+
+  // `bd dep tree <bead> --direction=both` in the run's folder, where the fleet lives. bd's heading ("Full
+  // dependency graph for …") and blank lines are left out: the panel's header names the bead.
+  async depsStep(cx) {
+    const b = this.depsDue();
+    if (!b) return false;
+    const cwd = this.cwd, of = this.s;
+    let r;
+    try { r = await bdExec(["dep", "tree", b.id, "--direction=both"], { cwd, timeout: 15000 }); }
+    catch (e) { r = { code: -1, stdout: "", stderr: String(e?.message ?? e) }; }
+    // eslint-disable-next-line no-control-regex
+    const lines = (r.stdout || "").replace(/\x1b\[[0-9;]*[A-Za-z]/g, "").split("\n").filter((l) => l.trim());
+    if (lines.length && !lines[0].startsWith(`${b.id}:`)) lines.shift(); // bd's own heading
+    this.deps = { id: b.id, of, lines: lines.slice(0, 500), error: r.code === 0 ? null : (r.stderr || r.stdout || "").trim() || `bd dep tree exited with ${r.code}` };
     cx.notify();
     return true;
   },

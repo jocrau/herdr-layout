@@ -1,5 +1,5 @@
 import { exec, notify, setShared, openOverlay, closeOverlay, run, spaces, panes } from "herdr";
-import { dialogFor, dialogHeight, doneText, DIALOG_WIDTH, validate, createdWorktree, READ, REV_PARSE, BRANCHES, parseRevParse, parseBranches } from "./git.js";
+import { dialogFor, dialogHeight, doneText, DIALOG_WIDTH, validate, createdWorktree, READ, REV_PARSE, BRANCHES, parseRevParse, parseBranches, worktreeOf } from "./git.js";
 import { executeAction } from "./execute.js";
 import { branchTitle } from "./lib/names.js";
 
@@ -48,6 +48,10 @@ export function openDialog(action, ctx) {
   if (action.type === "removeWorktree" && !("custom" in action)) {
     return prepareRemove(action, ctx).then((a) => openDialog(a, ctx));
   }
+  // Deleting a branch: its other side is read first, so the dialog can offer it too.
+  if (["deleteBranch", "deleteRemoteBranch"].includes(action.type) && !("prepared" in action)) {
+    return prepareDelete(action, ctx).then((a) => openDialog(a, ctx));
+  }
   const spec = dialogFor(action, ctx);
   if (!spec) return false;
   openOverlay({ mod: "git-graph", kind: "dialog", width: DIALOG_WIDTH, height: dialogHeight(spec), props: { role: "dialog", action, ctx } });
@@ -63,22 +67,58 @@ async function prepareRemove(action, ctx) {
     // The commits only this branch has: on no other branch, no remote branch.
     read([...READ, "rev-list", "--count", `refs/heads/${action.name}`, "--not", `--exclude=refs/heads/${action.name}`, "--branches", "--remotes"])]);
   const remote = await remoteOf(action.name, read, ctx);
-  const count = (r) => (r?.code === 0 && /^\d+$/.test(r.stdout.trim()) ? Number(r.stdout.trim()) : null);
   return { ...action, open: Boolean(at.space || at.pane), custom: cfg?.code === 0 ? cfg.stdout.trim() || null : null,
     dirty: st?.code === 0 ? st.stdout.split("\n").filter(Boolean).length : null, unmerged: count(only), remote };
 }
 
-// The branch's upstream when it's still on the remote ({ remote, branch, pr }), else null; pr: its latest
-// pull request ({ number, state: OPEN | MERGED | CLOSED }) when gh knows one.
-async function remoteOf(name, read, ctx) {
-  const r = await read([...READ, "for-each-ref", "--format=%(upstream:remotename)%00%(upstream:remoteref)%00%(upstream:track)", `refs/heads/${name}`]);
-  const [remote = "", ref = "", track = ""] = r?.code === 0 ? r.stdout.trim().split("\0") : [];
-  if (!remote || !ref.startsWith("refs/heads/") || track.includes("gone") || !(ctx.remotes ?? []).includes(remote)) return null;
-  const branch = ref.slice(11);
+// The other side of a branch being deleted. A local branch: its remote branch (remoteOf). A remote branch: the
+// local branch of its name, unless it's checked out (here or in a worktree), with the commits it has that the
+// remote branch lacks (`unpushed`, null: unknown); and the remote branch's PR.
+async function prepareDelete(action, ctx) {
+  const read = (args) => exec("git", args, { cwd: ctx.root, on: ctx.on }).catch(() => null);
+  if (action.type === "deleteBranch") return { ...action, prepared: true, remote: await remoteOf(action.name, read, ctx, { sameName: true }) };
+  const b = action.branch, free = (ctx.branches ?? []).includes(b) && b !== ctx.current && !worktreeOf(ctx, b);
+  const [only, pr] = await Promise.all([
+    free ? read([...READ, "rev-list", "--count", `refs/heads/${b}`, "--not", `refs/remotes/${action.remote}/${b}`]) : null,
+    prOf(b, ctx)]);
+  return { ...action, prepared: true, pr, local: free ? { unpushed: count(only) } : null };
+}
+
+const count = (r) => (r?.code === 0 && /^\d+$/.test(r.stdout.trim()) ? Number(r.stdout.trim()) : null);
+
+// A branch's latest pull request ({ number, state: OPEN | MERGED | CLOSED }) when gh knows one, else null.
+async function prOf(branch, ctx) {
   const p = await exec("gh", ["pr", "list", "--head", branch, "--state", "all", "--limit", "1", "--json", "number,state"], { cwd: ctx.root, on: ctx.on, timeout: 8000 }).catch(() => null);
   let pr = null;
   try { pr = p?.code === 0 ? JSON.parse(p.stdout)[0] ?? null : null; } catch {}
-  return { remote, branch, pr: pr && Number.isInteger(pr.number) ? { number: pr.number, state: String(pr.state) } : null };
+  return pr && Number.isInteger(pr.number) ? { number: pr.number, state: String(pr.state) } : null;
+}
+
+// The branch's upstream when it's still on the remote ({ remote, branch, pr, base, ahead }), else null. With
+// `sameName`, a branch with no upstream set has the one of its name on origin (or the only remote). pr: its PR
+// (prOf); base: the remote's default branch, never offered itself; ahead: its commits not in the base (null:
+// unknown).
+async function remoteOf(name, read, ctx, { sameName = false } = {}) {
+  const remotes = ctx.remotes ?? [];
+  const r = await read([...READ, "for-each-ref", "--format=%(upstream:remotename)%00%(upstream:remoteref)%00%(upstream:track)", `refs/heads/${name}`]);
+  let [remote = "", ref = "", track = ""] = r?.code === 0 ? r.stdout.trim().split("\0") : [];
+  if (!remote && sameName) {
+    const guess = remotes.includes("origin") ? "origin" : remotes.length === 1 ? remotes[0] : "";
+    const there = guess && await read([...READ, "rev-parse", "--verify", "-q", `refs/remotes/${guess}/${name}`]);
+    if (there?.code === 0) [remote, ref] = [guess, `refs/heads/${name}`];
+  }
+  if (!remote || !ref.startsWith("refs/heads/") || track.includes("gone") || !remotes.includes(remote)) return null;
+  const branch = ref.slice(11);
+  const head = await read([...READ, "symbolic-ref", "-q", "--short", `refs/remotes/${remote}/HEAD`]);
+  let base = head?.code === 0 && head.stdout.trim().startsWith(`${remote}/`) ? head.stdout.trim().slice(remote.length + 1) : null;
+  if (!base) for (const b of ["main", "master"]) {
+    if ((await read([...READ, "rev-parse", "--verify", "-q", `refs/remotes/${remote}/${b}`]))?.code === 0) { base = b; break; }
+  }
+  if (branch === base || (!base && ["main", "master"].includes(branch))) return null;
+  const [ahead, pr] = await Promise.all([
+    base ? read([...READ, "rev-list", "--count", `refs/remotes/${remote}/${branch}`, "--not", `refs/remotes/${remote}/${base}`]) : null,
+    prOf(branch, ctx)]);
+  return { remote, branch, pr, base, ahead: count(ahead) };
 }
 
 // Removing a worktree from outside the git view (the sidebar): the worktree `folder` is in, and the

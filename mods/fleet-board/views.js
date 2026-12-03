@@ -3,7 +3,7 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex, Textarea } from "gpui-base";
 import { theme, run } from "herdr";
-import { STEPS, VIEWS, SPANS, fleetTailLines, SECTIONS, ROW, OK, PHASES, phaseOf, dur, spanLabel, AGENT_STEPS, hm, timeline, gateText, asks, fixRounds, fixSessions, natural, mergedAt, tipText, clampWindow, waveRanges } from "./model.js";
+import { STEPS, VIEWS, SPANS, fleetTailLines, SECTIONS, ROW, OK, PHASES, phaseOf, dur, spanLabel, AGENT_STEPS, hm, timeline, gateText, asks, fixRounds, fixSessions, natural, mergedAt, mergeWait, tipText, clampWindow, waveRanges } from "./model.js";
 import { phaseColor, shaped, swatch } from "./ui.js";
 import { followupCounts } from "./snapshot.js";
 import { shown } from "./env.js";
@@ -30,6 +30,22 @@ export const ViewsMethods = {
       onTerminal: b?.history.length ? () => this.inTerminal(["fleet", "tail", b.id, "--follow"], `tail ${b.id}`) : null,
       terminalTip: b ? `fleet tail ${b.id} --follow, in a terminal below` : "",
       onClose: () => { this.tailOn = false; }, closeTip: "Close the tail (w)",
+    });
+  },
+
+  // c: the tail's bead's dependency tree in the tail's place (the same height; its top edge drags it too), read
+  // from the top: bd's lines as they are, the bead itself in the accent colour.
+  depsPanel(t, mono, short) {
+    const b = this.tailBead(), d = this.deps, same = b && d?.id === b.id;
+    if (same && this.depsLinesOf !== d) { this.depsLinesOf = d; this.depsLines = d.lines.map((text) => ({ text, kind: text.startsWith(`${b.id}:`) ? "mark" : "text" })); }
+    return tailPanel(t, {
+      mono, size: this.tailSize, pane: this.height, heading: "DEPS", top: true, ids: "deps", title: b ? short(b.id) : "",
+      titleTip: b ? `bd dep tree ${b.id} --direction=both` : "",
+      status: same && !d.error ? { text: "what blocks it, what it blocks", live: false } : null,
+      note: !b ? "Select a bead to see its dependencies." : !same ? "Reading…" : null, error: same ? d.error : null, lines: same ? this.depsLines : [],
+      wrap: this.tailWrap, opened: (this.depsOpen ??= new Set()),
+      onWrap: same && !d.error ? () => { this.tailWrap = !this.tailWrap; } : null,
+      onClose: () => { this.depsOn = false; }, closeTip: "Close the dependencies (c or esc)",
     });
   },
 
@@ -644,9 +660,11 @@ export const ViewsMethods = {
     const pos = (ms) => `${Math.max(0, Math.min(100, ((ms - from) / span) * 100))}%`;
     const width = (a, b) => `${Math.max(0.5, ((Math.min(b, to) - Math.max(a, from)) / span) * 100)}%`;
     const inWindow = (h) => endOf(h) > from && h.start < to;
-    const shown = s.beads.filter((b) => this.match(b) && b.history.some(inWindow));
+    // A bead waiting to merge shows while its wait reaches into the window, though its last step ended before it.
+    const waitsIn = (b) => { const w = mergeWait(b, head); return Boolean(w) && w.to > from && w.from < to; };
+    const shown = s.beads.filter((b) => this.match(b) && (b.history.some(inWindow) || waitsIn(b)));
     const order = { parked: 0, running: 1, interrupted: 2, "waiting for CI": 3 };
-    const firstIn = (b) => Math.min(...b.history.filter(inWindow).map((h) => h.start));
+    const firstIn = (b) => Math.min(...b.history.filter(inWindow).map((h) => h.start), mergeWait(b, head)?.from ?? Infinity);
     shown.sort((a, b) => (order[a.state] ?? 4) - (order[b.state] ?? 4) || firstIn(a) - firstIn(b));
     // Where each wave began, inside the window.
     const marks = [...ranges].map(([w, r]) => [w, r.from]).filter(([, at]) => at > from && at < to).sort((a, b) => a[1] - b[1]);
@@ -714,9 +732,14 @@ export const ViewsMethods = {
         // A step that failed or stopped: a red tick at its end, taller than any bar.
         .children(b.history.filter((h) => inWindow(h) && h.outcome && !OK.has(h.outcome) && endOf(h) <= to).map((h) =>
           div().absolute().top(0).h(12).w(2).rounded(1).bg(t.ansi1).left(pos(endOf(h)))))
-        .when(b.state === "waiting for CI", (el) => {
-          const at = b.history.filter((h) => h.step === "merge").at(-1)?.start ?? b.history.at(-1)?.end;
-          return at && at < to ? el.child(shaped(div().absolute().left(pos(at)).w(width(at, head)), t, "merge").loop("opacity", { from: 0.35, to: 1, period: 1400 })) : el;
+        // Waiting to merge, up to now: on GitHub's checks or in a merge train (the merge colour, pulsing), or
+        // for the next train (dimmed, still).
+        .when(Boolean(mergeWait(b, head)), (el) => {
+          const w = mergeWait(b, head);
+          if (w.from >= to) return el;
+          const bar = shaped(div().id(`mw-${b.id}`).absolute().left(pos(w.from)).w(width(w.from, w.to)), t, "merge")
+            .tooltip(`merge (waiting): ${w.text}, ${dur(w.to - w.from)} so far`);
+          return el.child(w.kind === "next" ? bar.opacity(0.35) : bar.loop("opacity", { from: 0.35, to: 1, period: 1400 }));
         })
         // Every wait for you: from the gate opening to your answer (or to now while it waits).
         .children(b.gates.filter((w) => (w.resolved ?? head) > from && w.opened < to).map((w, i) =>
@@ -749,6 +772,7 @@ export const ViewsMethods = {
       ["w", "its fleet tail at the bottom"],
       ["- =", "the tail three lines shorter / taller (or drag its top edge; double-click: back to 14)"],
       ["b", "it in the beads view"],
+      ["c", "what blocks it and what it blocks (bd dep tree), in the tail's place (c or esc closes it)"],
       ["/", "filter by id or title (esc back to the list, the filter kept; backspace clears it)"],
       ["1 2", "Board, Lanes (digits change what's shown)"],
       ["e", "every fleet run, in a list under the title (j k, ⏎ shows one, esc closes)"],

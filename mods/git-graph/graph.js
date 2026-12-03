@@ -120,9 +120,15 @@ export class Graph {
     if (this.context && ["ready", "empty", "norepo", "workspace"].includes(this.state)) {
       keep(this.seen, this.context, Object.fromEntries(Object.keys(folderState()).map((k) => [k, this[k]])), SEEN);
     }
-    this.context = context; this.reset(); this.loading = null;
     const kept = this.seen.get(context);
-    if (kept && (kept.state === "workspace" || (kept.state === "norepo" ? !kept.warmed : kept.scope === scopeOf(this)))) {
+    // Local change: a graph on screen stays while the new folder is read (an agent's cd into a subfolder, focus
+    // passing through the space's folder): refresh swaps it only if the folder is another repository.
+    const shown = (this.state === "ready" || this.state === "empty") && !this.opened && !this.prRevs && !this.prMode?.();
+    this.context = context; this.loading = null;
+    const usable = kept && (kept.state === "workspace" || (kept.state === "norepo" ? !kept.warmed : kept.scope === scopeOf(this)));
+    if (!usable && shown) { this.carry = true; return; }
+    this.carry = false; this.reset();
+    if (usable) {
       Object.assign(this, kept);
       // A folder read ahead has its history but no table yet.
       if (this.root && !this.commits.length) this.build();
@@ -158,6 +164,12 @@ export class Graph {
         } else if (full || !this.root) {
           const read = await readFolder(opened ?? cwd, on, { all, remotes, limit, revs });
           if (stale()) return;
+          // The graph carried over from the last folder: kept if it's the same repository, else replaced now.
+          if (this.carry) {
+            this.carry = false;
+            if (read.state === "norepo" || read.root !== this.root || (read.on ?? null) !== (this.on ?? null)) this.reset();
+            else this.cwd = read.cwd;
+          }
           if (read.state === "norepo") {
             if (opened) { this.state = "error"; this.error = `${tilde(opened, on)} isn't a git repository any more.`; return; }
             await this.scan(cwd, on, stale, cx, timer); return;
@@ -308,6 +320,7 @@ export class Graph {
     }
     if (this.selected && this.details?.files?.length) this.syncDiff(cx);
     this.returnFromViewer(cx);
+    if (this.state === "ready") this.warmPaths(cx); // the graph's lines, built ahead of scrolling (table.js)
     this.returnFromPopup(cx);
     const t = theme(), mono = settings().font_family ?? "JetBrains Mono", ready = this.state === "ready";
     this.prSlug(cx); // for the PR stage on branches

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { register } from "node:module";
 
 register("./stub-hooks.mjs", import.meta.url);
-const { matchFiles, withFolders, matchTree, default: FileBrowser } = await import("../../mods/file-browser/main.js");
+const { matchFiles, withFolders, matchTree, placeOf, savePlace, forgetPlace, default: FileBrowser } = await import("../../mods/file-browser/main.js");
 const { default: Viewer } = await import("../../mods/file-browser/viewer.js");
 
 const files = ["src/App.tsx", "src/app/main.ts", "docs/apple.md", "lib/a/p/p.js", "README.md", "src/zapp.ts"];
@@ -192,4 +192,24 @@ test("YAML has JSON's tree: read with the core schema (dates stay text), several
   assert.deepEqual(structuredPreview("yaml", "a: 1\nwhen: 2026-11-22\nlist: [x, y]\n").value, { a: 1, when: "2026-11-22", list: ["x", "y"] });
   assert.deepEqual(structuredPreview("yaml", "a: 1\n---\nb: 2\n").value, [{ a: 1 }, { b: 2 }]);
   assert.match(structuredPreview("yaml", "a: [1\n").error, /unexpected end|flow collection/i);
+});
+
+test("the place in a repository is kept for the next opening, per repository and machine, the latest 30", () => {
+  const store = new Map();
+  const had = globalThis.localStorage;
+  globalThis.localStorage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)) };
+  try {
+    assert.equal(placeOf("/r", null), null);
+    savePlace("/r", null, { atPath: "src/a.js", file: "src/a.js", view: true, folders: ["src", "src/lib"] });
+    assert.deepEqual(placeOf("/r", null), { atPath: "src/a.js", file: "src/a.js", view: true, folders: ["src", "src/lib"] });
+    assert.equal(placeOf("/r", "box"), null, "another machine's /r is another repository");
+    savePlace("/q", null, { atPath: null, file: null, view: false, folders: [] });
+    forgetPlace("/r", null);
+    assert.equal(placeOf("/r", null), null, "P at the root forgets it");
+    assert.notEqual(placeOf("/q", null), null, "and only it");
+    for (let i = 0; i < 30; i++) savePlace(`/x${i}`, null, { atPath: null, file: null, view: false, folders: [] });
+    assert.equal(placeOf("/r", null), null, "the oldest goes after 30");
+    store.set("file-browser.places", "not json");
+    assert.equal(placeOf("/x29", null), null, "a broken entry reads as nothing");
+  } finally { globalThis.localStorage = had; }
 });

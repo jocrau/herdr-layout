@@ -8,7 +8,7 @@
 // It re-reads when the run's state directory changes (watchFolder), and every minute anyway.
 // Keys (when focused), as in the git graph and the beads view: j k / ↑ ↓ move · ⏎ ⇥ l → details in, h ← x out ·
 // space act · a f i approve, resume, drop · p answer · t session · v gate · d diff · o PR · w tail · b in the beads
-// view · / filter · ? keys · 1 2 views · 0 done · [ ] zoom lanes · < > a wave · { } move back / on · r refresh
+// view · c its dependencies (bd dep tree, in the tail's place; c or esc closes) · / filter · ? keys · 1 2 views · 0 done · [ ] zoom lanes · < > a wave · { } move back / on · r refresh
 // (pr-board's letters where they match). Lanes: drag across the time axis, click a wave or ⌘-scroll to zoom into the past;
 // esc goes back to now. ⌘← ⌘→ (keys.json, mod:fleet-board) the previous / next active run; ⌘⇧← ⌘⇧→ finished ones too.
 // A bead that starts waiting for you posts a notification; while the docked pane is hidden it still looks every
@@ -50,6 +50,8 @@ export default class FleetBoard extends View {
     this.tailOn = false; this.tail = { id: null, lines: [], at: 0, error: null };
     // Its body's height: its top edge drags (double-click, back to the default; - = three lines), remembered.
     this.tailSize = new TailSize("fleet-board.tail-height");
+    // c: the same bead's dependency tree in the tail's place (`bd dep tree --direction=both`, scheduler depsStep).
+    this.depsOn = false; this.deps = null;
     this.openId = null; // the one bead showing its details (they follow j k while open)
     this.showDone = true; // open, so j k reach the done beads too (d folds it)
     this.help = false; // ? shows the keys
@@ -187,13 +189,15 @@ export default class FleetBoard extends View {
     else if (is("/")) { this.showFilter = true; this.focusSoon(this.filterState, cx); }
     else if (is("backspace") && this.filter) { this.filterState.set_value(""); this.filter = ""; this.showFilter = false; }
     else if (is(...HELP_KEYS)) this.help = !this.help;
-    else if (is("w")) this.tailOn = !this.tailOn;
-    else if (is("-") && this.tailOn) this.tailSize.step(-1, this.height, cx);
-    else if (is("=") && this.tailOn) this.tailSize.step(1, this.height, cx);
+    else if (is("w")) { if (this.depsOn) { this.depsOn = false; this.tailOn = true; } else this.tailOn = !this.tailOn; } // in the dependencies' place
+    else if (is("-") && (this.tailOn || this.depsOn)) this.tailSize.step(-1, this.height, cx);
+    else if (is("=") && (this.tailOn || this.depsOn)) this.tailSize.step(1, this.height, cx);
     else if (is("b") && b) this.inBeads(b);
+    else if (is("c") && b) this.toggleDeps(b);
+    else if (is("escape") && this.depsOn) this.depsOn = false; // the last thing opened: the tail (if open) shows again
     else if (is("escape") && this.openId) this.openId = null;
     else if (is("escape") && this.win) this.unpin();
-    // Esc closes one thing at a time (the open bead, a pinned Lanes window), then the column; a filter stays (⌫ clears it).
+    // Esc closes one thing at a time (the dependencies, the open bead, a pinned Lanes window), then the column; a filter stays (⌫ clears it).
     else if (is("escape")) closeSide("fleet-board");
     else if (is("0")) this.showDone = !this.showDone; // digits change what's shown
     // [ ] zoom: through the spans up to now, or a window pinned in the past, around its middle.
@@ -217,7 +221,7 @@ export default class FleetBoard extends View {
     return {
       shown: shownHere(), view: this.view, sel: this.selId ?? null, open: this.openId ?? null, rows: this.order?.length ?? 0,
       picking: this.picking, pickAt: this.pickAt, filtering: Boolean(this.filtering), filter: this.filter ?? "",
-      confirm: Boolean(this.confirm), help: Boolean(this.help), tail: Boolean(this.tailOn), span: this.span ?? null,
+      confirm: Boolean(this.confirm), help: Boolean(this.help), tail: Boolean(this.tailOn), deps: Boolean(this.depsOn), span: this.span ?? null,
       pinned: Boolean(this.win), run: this.runKey?.() ?? null,
       index: this.order?.indexOf(this.selId) ?? -1, atEnd: (this.order?.length ?? 0) > 0 && this.order.indexOf(this.selId) === this.order.length - 1,
     };
@@ -352,7 +356,7 @@ export default class FleetBoard extends View {
         .child(div().flex_none().text_size(TYPE.label).text_color(t.dim).child(this.filter ? `${this.order.length} of ${this.s.beads.length}` : "esc closes"))))
       .when(Boolean(this.pinned) && !this.help, (el) => el.child(this.pinned))
       .child(v_flex().id(`fb-${this.view}`).flex_1().min_h(0).pb(8).overflow_y_scrollbar().track_scroll(this.scroll).children(body))
-      .when(this.tailOn, (el) => el.child(this.tailPanel(t, mono, short, now)))
+      .when(this.tailOn || this.depsOn, (el) => el.child(this.depsOn ? this.depsPanel(t, mono, short) : this.tailPanel(t, mono, short, now)))
       .child(footerBar(h_flex().id("footer"), t).px(10).gap(6)
         .tooltip(tipText(elsewhere ? `No run could be read in ${missed}: ${this.problem.message}` : `${this.cwd}\nupdated ${new Date(this.last).toLocaleTimeString()}`))
         .child(div().min_w(0).truncate().text_color(elsewhere ? t.ansi3 : t.dim).child(elsewhere ? `${repo} · ${missed.split("/").pop()} has no run` : repo))

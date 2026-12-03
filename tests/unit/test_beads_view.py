@@ -150,6 +150,30 @@ class BeadsView(unittest.TestCase):
         st = self.state()
         self.assertEqual(self.bv.reveal("x-1", st), 1)
 
+    def test_details_list_what_a_bead_blocks_after_its_blockers_open_ones_first(self):
+        bv = self.bv
+        issue = {"id": "x-5", "dependencies": [
+            {"id": "x-p", "title": "Parent", "status": "open", "dependency_type": "parent-child"},
+            {"id": "x-r", "title": "Related", "status": "open", "dependency_type": "related"},
+            {"id": "x-b", "title": "Blocker", "status": "open", "dependency_type": "blocks"}]}
+        waiting = [{"id": "x-6", "title": "Done", "status": "closed"},
+                   {"id": "x-7", "title": "Waits", "status": "open"}]
+        rows = [(key, bv.ANSI.sub("", value)) for key, value in bv.relation_rows(issue, 60, "x", waiting)]
+        self.assertEqual([key for key, _ in rows], ["parent", "related", "blocked by", "blocks", ""])
+        self.assertIn("7  Waits", rows[3][1])
+        self.assertIn("6  Done", rows[4][1])
+        self.assertTrue(bv.relation_rows(issue, 60, "x", waiting)[4][1].startswith(bv.DIM), "a closed one dimmed")
+        self.assertNotIn("blocks", [key for key, _ in bv.relation_rows(issue, 60, "x")])
+        self.assertEqual(bv.dependents({"id": "x-5", "dependent_count": 0}), [], "no bd call without dependents")
+
+    def test_the_stamp_changes_when_a_bead_waiting_on_it_changes(self):
+        bv = self.bv
+        one = {"id": "x-1", "title": "One"}
+        two = {"id": "x-2", "status": "open", "dependencies": [{"depends_on_id": "x-1", "type": "blocks"}]}
+        before = bv.stamp(one, {"x-1": one, "x-2": two})
+        after = bv.stamp(one, {"x-1": one, "x-2": dict(two, status="in_progress")})
+        self.assertNotEqual(before, after)
+
 
     def test_prefetch_drops_old_panes_and_fills_missing_ones_from_one_listing(self):
         bv = self.bv

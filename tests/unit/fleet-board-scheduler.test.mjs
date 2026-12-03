@@ -41,6 +41,16 @@ test("the tail is due for a new bead, and again every TAIL_EVERY while it works"
   assert.equal(board({ tailOn: true, openId: "b1", s: s("done"), tail: { id: "b1", at: 0 } }).due(), false, "a finished bead's tail stays");
 });
 
+test("the dependency tree (c) is due for a new bead and after each read of the run; the tail isn't read under it", () => {
+  const snap = { epic: { id: "e", beads: {}, wave: {} }, beads: [{ id: "b1", state: "running", history: [{}] }, { id: "b2", state: "queued", history: [] }] };
+  assert.equal(board({ depsOn: true, selId: "b1", s: snap }).due(), true, "not read yet");
+  assert.equal(board({ depsOn: true, selId: "b1", s: snap, deps: { id: "b1", of: snap } }).due(), false);
+  assert.equal(board({ depsOn: true, selId: "b2", s: snap, deps: { id: "b1", of: snap } }).due(), true, "another bead");
+  assert.equal(board({ depsOn: true, selId: "b1", s: { ...snap }, deps: { id: "b1", of: snap } }).due(), true, "the run read again");
+  assert.equal(board({ depsOn: false, selId: "b1", s: snap }).due(), false, "closed");
+  assert.equal(board({ depsOn: true, tailOn: true, selId: "b1", s: snap, deps: { id: "b1", of: snap } }).due(), false, "the tail waits under it");
+});
+
 test("hidden, only the look for new waits is due, whatever else is asked", () => {
   assert.equal(board({ hidden: true, request: "force", scanAt: 0 }).due(), false);
   assert.equal(board({ hidden: true, nextLook: Date.now() - 1 }).due(), true);

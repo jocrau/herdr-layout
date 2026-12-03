@@ -42,6 +42,27 @@ function start() {
   return { cwd: pane?.cwd || f?.cwd || space?.folder || home(), on: space?.machine || null, spaceId: space?.id || null };
 }
 
+// Per repository (top folder and machine), where the browser was when it closed: the last PLACES repositories.
+const PLACES = 30;
+function places() {
+  try { const m = JSON.parse(localStorage.getItem("file-browser.places") || "[]"); return new Map(Array.isArray(m) ? m : []); } catch { return new Map(); }
+}
+export function placeOf(root, on) {
+  const p = places().get(`${on || ""}|${root}`);
+  return p && typeof p === "object" ? { atPath: typeof p.atPath === "string" ? p.atPath : null, file: typeof p.file === "string" ? p.file : null,
+    view: Boolean(p.view), folders: Array.isArray(p.folders) ? p.folders.filter((f) => typeof f === "string" && f) : [] } : null;
+}
+export function forgetPlace(root, on) {
+  const m = places();
+  if (m.delete(`${on || ""}|${root}`)) try { localStorage.setItem("file-browser.places", JSON.stringify([...m])); } catch {}
+}
+export function savePlace(root, on, place) {
+  const m = places(), key = `${on || ""}|${root}`;
+  m.delete(key); m.set(key, place);
+  while (m.size > PLACES) m.delete(m.keys().next().value);
+  try { localStorage.setItem("file-browser.places", JSON.stringify([...m])); } catch {}
+}
+
 // The rows for a filter: the best MATCHES paths, best first. pool: the indexes of every path that matched,
 // so a filter that only grows (the next letter typed, another term) looks at those alone, not all 20,000.
 const lowered = new WeakMap(); // file list -> its paths lower-cased
@@ -202,7 +223,19 @@ export default class FileBrowser extends Viewer {
       this.nav.refresh(cx); this.nav.watch(cx);
       // Open the tree down to where the terminal is.
       const rel = top?.code === 0 ? prefix.trim().replace(/\/$/, "") : this.relative(s.cwd);
+      this.startRel = rel || null; // P at the repository's root comes back here
       if (rel) { this.reveal(rel, cx); this.atPath = rel; }
+      // Opened again on a repository it was in: back where it was (the file shown, the tree's cursor and open
+      // folders, the keyboard on the file if it had it), so a look at the terminal below costs nothing.
+      const was = !(typeof s.path === "string" && s.path) && placeOf(this.root, s.on);
+      if (was) {
+        for (const f of was.folders) if (!this.nav.folders.has(f)) this.reveal(f, cx);
+        if (was.atPath) { this.atPath = was.atPath; this.revealScroll = was.atPath; }
+        if (was.file) {
+          this.show({ file: join(this.root, was.file), root: this.root, on: s.on }, cx);
+          if (was.view) { this.focusView(); this.showFile(true, cx); }
+        }
+      }
       // Opened on a file: shown (at its commit, when given) with the keyboard on it.
       if (typeof s.path === "string" && s.path) {
         this.reveal(s.path, cx, true); this.atPath = s.path;
@@ -216,6 +249,28 @@ export default class FileBrowser extends Viewer {
   }
 
   context() { return this.place ?? { mode: "browser" }; }
+
+  // P at the repository's root: as a first opening shows it (folders closed, the cursor on the terminal's folder,
+  // no file), and the place it would have come back to forgotten.
+  resetPlace(cx) {
+    this.rememberLine(); this.atKey = null;
+    this.selected = null; this.request = null; this.releaseEditor(); this.document = null; this.media = null; this.text = null;
+    this.error = null; this.actionError = null; this.history = []; this.watchTargets([], cx);
+    this.editing = false; this.visual = null; this.finding = null; this.showing = false;
+    forgetPlace(this.root, this.place.on);
+    this.setRoot(this.home, this.startRel, cx);
+    this.treeFocus.focus();
+    this.say("Back to the start", cx);
+  }
+
+  // Where it is in this repository, for the next opening (placeOf). Only while the tree is the repository's own
+  // (not above it with u, or a folder with C) and a file shown is the working tree's, inside it.
+  rememberPlace() {
+    if (!this.nav || !this.root || this.root !== this.home) return;
+    const file = this.selected?.file && !this.selected.rev ? this.relative(this.selected.file) : "";
+    const view = Boolean(file) && (this.docked ? this.showing : this.inView());
+    savePlace(this.root, this.place.on, { atPath: this.atPath, file: file || null, view, folders: [...this.nav.folders].slice(0, 200) });
+  }
 
   // Docked: the focused terminal moved to another folder. Another repository gets its tree; a folder in the same
   // one keeps the tree as it is. A focus with no folder (the panel itself) changes nothing. Not `follow`: that is
@@ -233,6 +288,7 @@ export default class FileBrowser extends Viewer {
       const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd: s.cwd, on: s.on }).catch(() => null);
       const root = top?.code === 0 ? top.stdout.trim() : s.cwd;
       if (this.closed || this.followKey !== key || (root === this.root && s.on === this.place.on)) return;
+      this.rememberPlace();
       this.place = { mode: "browser", spaceId: s.spaceId, cwd: s.cwd, on: s.on };
       this.root = null; this.nav = null; this.files = null; this.filesLoad = null; this.loadingFiles = false;
       this.matchCache = null; this.filter = ""; this.input.set_value("");
@@ -549,7 +605,12 @@ export default class FileBrowser extends Viewer {
     if (k === "shift-y") { done(); return row && this.copy(normalize(join(this.root, row.path)), "path", cx); }
     if (k === "u") { done(); return this.upRoot(cx); }
     if (k === "shift-c") { done(); return row?.dir && !row.match && this.setRoot(normalize(join(this.root, row.path)), null, cx); }
-    if (k === "shift-p") { done(); return this.home && this.root !== this.home && this.setRoot(this.home, this.root.startsWith(this.home + "/") ? this.root.slice(this.home.length + 1) : null, cx); }
+    if (k === "shift-p") {
+      done();
+      if (!this.home) return;
+      if (this.root !== this.home) return this.setRoot(this.home, this.root.startsWith(this.home + "/") ? this.root.slice(this.home.length + 1) : null, cx);
+      return this.resetPlace(cx);
+    }
     if (k === "shift-i") {
       done(); this.hideDot = !this.hideDot;
       try { localStorage.setItem("file-browser.hidden", this.hideDot ? "hide" : "show"); } catch {}
@@ -921,7 +982,7 @@ export default class FileBrowser extends Viewer {
     const groups = [
       ["Tree", [...moveHelp("move (the file under the cursor previews)"),
         ["l →  ⏎", "open a folder, or go into the file"], ["h ←", "close the folder, or go to its parent"], ["J K", "next / previous file"],
-        ["u", "the folder above as the tree (even above the repository)"], ["C", "this folder as the tree"], ["P", "back to the repository"],
+        ["u", "the folder above as the tree (even above the repository)"], ["C", "this folder as the tree"], ["P", "back to the repository; there, back to the start (folders closed, no file)"],
         ["/  ⌫", "filter the whole tree (names containing what you type), clear it"], ["/~/…  //…", "a path (~ is home): ⇥ completes, ⏎ opens a folder as the tree or a file"], ["yy  Y", "copy the path (in the tree / full)"], ["I", "show / hide hidden files"],
         ["R  o", "reload / open in its app"], ["⇥  ⌃W l", "to the file"]]],
       ["File (normal mode)", [["j k  ↑ ↓", "a line (code), else scroll"], ["⌃D ⌃U  ⌃F ⌃B", "half / whole page"], ["gg G  42G", "top / end / line 42 (5j: five lines)"],
@@ -971,6 +1032,7 @@ export default class FileBrowser extends Viewer {
   async close(cx) {
     const { closedKey, closedToken } = this.opener ?? {};
     if (typeof closedKey === "string") setShared(closedKey, closedToken ?? true);
+    try { this.rememberPlace(); } catch {}
     this.list.release();
     return super.close?.(cx);
   }

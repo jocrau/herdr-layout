@@ -270,3 +270,66 @@ test("Remove worktree: the remote branch only when ticked, its PR named; what ca
   assert.match(r.warning, /Kept the branch fix/);
   assert.ok(calls.some((x) => x.includes("--delete")), "the remote branch was still deleted");
 });
+
+test("Deleting a branch offers its other side, ticked only when nothing is lost or closed", async () => {
+  const { dialogFor } = await import("../../mods/git-graph/git.js");
+  const c = ctx({ branches: ["main", "feat", "x", "wt"], worktrees: { main: "/r/main", wt: "/r/main/.worktrees/wt" } });
+  const del = (remote) => dialogFor({ type: "deleteBranch", name: "x", prepared: true, remote }, c).checks.map((k) => [k.id, k.value, k.label]);
+  const r = { remote: "origin", branch: "x", pr: null, base: "main", ahead: 0 };
+  assert.deepEqual(del(null).map(([id]) => id), ["force"], "no remote branch: no tick");
+  assert.deepEqual(del(r)[1], ["remoteBranch", true, "Also delete origin/x (merged into main)"]);
+  assert.deepEqual(del({ ...r, ahead: 2 })[1], ["remoteBranch", false, "Also delete origin/x (2 commits not in main)"]);
+  assert.deepEqual(del({ ...r, ahead: 2, pr: { number: 9, state: "MERGED" } })[1], ["remoteBranch", true, "Also delete origin/x (PR #9 is merged)"]);
+  assert.deepEqual(del({ ...r, pr: { number: 9, state: "OPEN" } })[1], ["remoteBranch", false, "Also delete origin/x (PR #9 is open and would close)"]);
+  assert.equal(del({ ...r, pr: { number: 9, state: "CLOSED" } })[1][1], false, "a closed PR's branch stays unless ticked");
+  assert.equal(del({ ...r, ahead: null })[1][1], false, "unknown: unticked");
+  const a = { type: "deleteBranch", name: "x", remote: r };
+  assert.deepEqual(commandsFor(a, { remoteBranch: true }, c), [["branch", "-d", "x"], ["push", "origin", "--delete", "refs/heads/x"]]);
+  assert.deepEqual(commandsFor(a, {}, c), [["branch", "-d", "x"]]);
+  assert.throws(() => commandsFor({ ...a, remote: { remote: "evil", branch: "x" } }, { remoteBranch: true }, c), /remote branch/);
+
+  const rem = (local, pr = null) => dialogFor({ type: "deleteRemoteBranch", name: "origin/x", remote: "origin", branch: "x", prepared: true, local, pr }, c);
+  assert.deepEqual(rem(null).checks, [], "no free local branch: no tick");
+  assert.deepEqual(rem({ unpushed: 0 }).checks.map((k) => [k.id, k.value, k.label]), [["localForce", true, "Also delete the local branch x"]]);
+  assert.deepEqual(rem({ unpushed: 3 }).checks.map((k) => [k.id, k.value, k.label]), [["localForce", false, "Also delete the local branch x (its 3 commits never pushed are lost)"]]);
+  assert.deepEqual(rem({ unpushed: null }).checks.map((k) => [k.id, k.value]), [["local", false]], "unknown: -d, unticked");
+  assert.match(rem(null, { number: 4, state: "OPEN" }).detail, /PR #4 is open and would close/);
+  const b = { type: "deleteRemoteBranch", name: "origin/x", remote: "origin", branch: "x" };
+  assert.deepEqual(commandsFor(b, { localForce: true }, c), [["push", "origin", "--delete", "refs/heads/x"], ["branch", "-D", "x"]]);
+  assert.deepEqual(commandsFor(b, { local: true }, c)[1], ["branch", "-d", "x"]);
+  assert.throws(() => commandsFor({ ...b, name: "origin/wt", branch: "wt" }, { local: true }, c), /checked out/);
+  assert.throws(() => commandsFor({ ...b, name: "origin/feat", branch: "feat" }, { local: true }, c), /checked out/);
+
+  // The first side refused: nothing goes, git's words in the dialog. The second refused: kept and said.
+  const run = async (action, values, fail) => {
+    const calls = [];
+    const exec = async (program, args) => {
+      calls.push(args);
+      if (args.includes("rev-parse") && args.includes("HEAD")) return { code: 0, stdout: c.head + "\n", stderr: "" };
+      if (args.includes("symbolic-ref")) return { code: 0, stdout: "feat\n", stderr: "" };
+      if (args.includes(fail)) return { code: 1, stdout: "", stderr: fail === "branch" ? "error: the branch 'x' is not fully merged." : "remote: refused" };
+      return { code: 0, stdout: "", stderr: "" };
+    };
+    return { r: await executeAction(action, values, c, exec), calls };
+  };
+  let o = await run(a, { remoteBranch: true }, "branch");
+  assert.equal(o.r.ok, false);
+  assert.ok(!o.calls.some((x) => x.includes("--delete")), "local refused: the remote stays");
+  o = await run(a, { remoteBranch: true }, "--delete");
+  assert.equal(o.r.ok, true);
+  assert.match(o.r.warning, /Kept origin\/x: the push to delete it failed/);
+  o = await run(b, { local: true }, "branch");
+  assert.equal(o.r.ok, true);
+  assert.match(o.r.warning, /Kept the branch x: it has commits/);
+  o = await run(b, { local: true }, "--delete");
+  assert.equal(o.r.ok, false);
+  assert.ok(!o.calls.some((x) => x[0] === "branch"), "push refused: the local branch stays");
+});
+
+test("Remove worktree: the remote branch ticked when its PR is merged or it's in the base", () => {
+  const a = { type: "removeWorktree", name: "fix", path: "/r/main/.worktrees/fix", custom: null, dirty: 0, unmerged: 0 };
+  const tick = (remote) => removeDialog({ ...a, remote }, { root: "/r/main", mainRoot: "/r/main", tracking: {} }).checks.find((x) => x.id === "remoteBranch").value;
+  assert.equal(tick({ remote: "origin", branch: "fix", pr: { number: 1, state: "MERGED" }, base: "main", ahead: 4 }), true);
+  assert.equal(tick({ remote: "origin", branch: "fix", pr: null, base: "main", ahead: 0 }), true);
+  assert.equal(tick({ remote: "origin", branch: "fix", pr: null, base: "main", ahead: 1 }), false);
+});
