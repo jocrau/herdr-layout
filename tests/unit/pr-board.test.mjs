@@ -102,13 +102,17 @@ test("with facts and --no-save, the board reads the queue quietly and takes each
     headRef: "login-form", baseRef: "main", headSha: "abc123", ci: "FAILURE", decision: "CHANGES_REQUESTED", draft: false, conflicts: true,
     threads: { unresolved: 2, awaitingReviewer: 1, awaitingAuthor: 1 }, reviewedSha: "def456", open: { high: 1, low: 2 }, old: {}, findingsSha: null, reasons: ["new commits"],
     author: "vic", requested: ["ann", "qa"], reviewers: [{ who: "bob", state: "APPROVED" }], lastPush: "2026-11-16T09:00:00Z",
-    updated: "2026-11-16T10:00:00Z", rounds: 2, about: "Adds a login form.", files: 7, fixPlan: null,
+    updated: "2026-11-16T10:00:00Z", rounds: 2, about: "Adds a login form.", files: 7, fixPlan: null, autoHandback: null, atlantis: null,
   });
   assert.deepEqual(recordOf({ draft: null, threads: null }), {
     headRef: null, baseRef: null, headSha: null, ci: null, decision: null, draft: false, conflicts: false, threads: null, reviewedSha: null,
-    open: {}, old: {}, findingsSha: null, reasons: [], author: null, requested: [], reviewers: [], lastPush: null, updated: null, rounds: 0, about: null, files: null, fixPlan: null,
+    open: {}, old: {}, findingsSha: null, reasons: [], author: null, requested: [], reviewers: [], lastPush: null, updated: null, rounds: 0, about: null, files: null, fixPlan: null, autoHandback: null, atlantis: null,
   }, "nulls where pr-flow doesn't know");
   assert.deepEqual(recordOf({ fix_plan: { state: "waiting", items: 5, fix: 2 } }).fixPlan, { state: "waiting", items: 5, fix: 2 }, "the plan's counts (pr-flow 0.45.0)");
+  const h = { at: "2026-12-04T12:00:00Z", side: "author", to: "octocat", outcome: "done", reason: "round settled", error: null };
+  assert.deepEqual(recordOf({ auto_handback: h }).autoHandback, h, "pr-flow's own hand-back at this head (0.55.0)");
+  const at = { state: "plan", plan_url: "https://github.com/o/r/pull/605#issuecomment-1", at: "2026-12-06T09:00:00Z" };
+  assert.deepEqual(recordOf({ atlantis: at }).atlantis, at, "where Atlantis stands on the head (0.56.0)");
   assert.deepEqual(fromListing({ sections: [] }), { records: {}, me: null, warnings: [] }, "an empty queue needs no records either");
 });
 
@@ -134,9 +138,9 @@ test("a new PR tab starts from pr-flow's prompt when there is one, else from the
   const { newTab } = await import("../../lib/prflow.js");
   const prompt = "You are picking up one pull request…\nTask (fix): …";
   assert.deepEqual(newTab("acme/api#7", { space: "s1", folder: "/c/api", text: "/pr-flow:inbox fix api#7", start: prompt }),
-    { name: "api#7", space: "s1", folder: "/c/api", argv: ["claude", prompt], focus: true });
+    { name: "PR #7", space: "s1", folder: "/c/api", argv: ["claude", prompt], focus: true });
   assert.deepEqual(newTab("acme/api#7", { space: null, folder: null, text: "/pr-flow:inbox fix api#7", start: null }),
-    { name: "api#7", argv: ["claude"], task: "/pr-flow:inbox fix api#7", focus: true });
+    { name: "PR #7", argv: ["claude"], task: "/pr-flow:inbox fix api#7", focus: true });
 });
 
 test("a PR tab opens in the PR space; with pr-flow on another machine and no PR space there, in a new one there", async () => {
@@ -227,4 +231,10 @@ test("pr-flow's oneround: a self-check on your own PR is offered as one fix roun
   assert.equal(goWords(items, new Set(["T1", "F2"])), "go T1 F2");
   assert.equal(goWords(items, new Set(["T1", "F1", "F2"])), "go except F3");
   assert.equal(goWords(items, new Set(["T1", "F1", "F2", "F3"])), "go", "all picked: the whole plan");
+});
+
+test("an approved PR's Atlantis step drops the plan's URL: the card links it", () => {
+  const view = { move: { group: "you", label: "Merge", order: 6, waiting_on: null }, actions: [],
+    next_step: { text: "Approved: apply with Atlantis (plan: https://github.com/o/r/pull/605#issuecomment-1)", problem: false } };
+  assert.equal(nextStep(row("MY_MERGE", view, {})).text, "Approved: apply with Atlantis");
 });

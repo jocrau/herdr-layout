@@ -26,6 +26,7 @@ import { splitTarget } from "./env.js";
 import { boardHeader, boardTop } from "./lib/boardheader.js";
 import { footerBar } from "./lib/bars.js";
 import { TailSize } from "./lib/tailpanel.js";
+import { staleness, STALE_OPACITY } from "./lib/reach.js";
 
 export default class FleetBoard extends View {
   init(_props, cx) {
@@ -346,6 +347,9 @@ export default class FleetBoard extends View {
     const elsewhere = this.problem && !this.sameRun(this.problem.cwd);
     const missed = elsewhere ? [splitTarget(this.problem.cwd).cwd, splitTarget(this.problem.cwd).epic].filter(Boolean).join(" · ") : "";
     const repo = this.cwd.split("/").pop();
+    // The fleet's machine can't be reached, or the run on screen couldn't be read again: it stays, faded, and
+    // the footer's time says so.
+    const stale = staleness(this.machine ?? null, { readOk: this.s.readAt ?? 0, failed: Boolean(this.problem) && !elsewhere, error: this.problem?.message ?? "", now });
     return root
       .child(this.header(t, mono, now))
       .child(this.tabs(t))
@@ -355,12 +359,13 @@ export default class FleetBoard extends View {
         .child(Input.new(this.filterState).flex_1().text_size(TYPE.meta))
         .child(div().flex_none().text_size(TYPE.label).text_color(t.dim).child(this.filter ? `${this.order.length} of ${this.s.beads.length}` : "esc closes"))))
       .when(Boolean(this.pinned) && !this.help, (el) => el.child(this.pinned))
-      .child(v_flex().id(`fb-${this.view}`).flex_1().min_h(0).pb(8).overflow_y_scrollbar().track_scroll(this.scroll).children(body))
+      .child(v_flex().id(`fb-${this.view}`).flex_1().min_h(0).pb(8).overflow_y_scrollbar().track_scroll(this.scroll)
+        .when(Boolean(stale), (el) => el.opacity(STALE_OPACITY)).children(body))
       .when(this.tailOn || this.depsOn, (el) => el.child(this.depsOn ? this.depsPanel(t, mono, short) : this.tailPanel(t, mono, short, now)))
       .child(footerBar(h_flex().id("footer"), t).px(10).gap(6)
-        .tooltip(tipText(elsewhere ? `No run could be read in ${missed}: ${this.problem.message}` : `${this.cwd}\nupdated ${new Date(this.last).toLocaleTimeString()}`))
+        .tooltip(tipText(elsewhere ? `No run could be read in ${missed}: ${this.problem.message}` : stale ? `${this.cwd}\n${stale.tip}` : `${this.cwd}\nupdated ${new Date(this.last).toLocaleTimeString()}`))
         .child(div().min_w(0).truncate().text_color(elsewhere ? t.ansi3 : t.dim).child(elsewhere ? `${repo} · ${missed.split("/").pop()} has no run` : repo))
-        .child(div().flex_none().child(`· ${dur(now - this.last)} ago`))
+        .child(div().flex_none().when(Boolean(stale), (el) => el.text_color(t.ansi3)).child(stale ? `· ${stale.text}` : `· ${dur(now - this.last)} ago`))
         .child(div().flex_1())
         .child(div().flex_none().child("j k · ⏎ details · space act · / · ? keys")));
   }

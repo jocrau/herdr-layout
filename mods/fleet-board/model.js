@@ -190,7 +190,8 @@ export function graph(beads) {
 
 // A gate's reason without the kind it starts with ("questions: How should…" -> "How should…").
 export const gateText = (gate) => (gate?.reason ?? "").replace(new RegExp(`^${(gate?.shown ?? gate?.kind ?? "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}:\\s*`), "")
-  .replace(/(?:~|\/[^\s/:]+)(?:\/[^\s/:]+)+\/([^\s/:]+)/g, "$1"); // a path as its file name (fleet gate show has it in full)
+  .replace(/\s*\(https?:\/\/[^\s)]+\)/g, "") // "PR #278 (https://github.com/…/pull/278)": the PR is a button already
+  .replace(/(?<![:/\w.])(?:~|\/[^\s/:]+)(?:\/[^\s/:]+)+\/([^\s/:]+)/g, "$1"); // a path as its file name (fleet gate show has it in full), never inside a URL
 // A gate the agent asked something in (its questions), not one where a step failed and only wants a resume.
 export const asks = (b) => b.state === "parked" && (b.gate?.questions ?? []).length > 0;
 

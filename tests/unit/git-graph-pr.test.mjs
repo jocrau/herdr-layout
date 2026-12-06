@@ -90,7 +90,7 @@ test("a tracked PR's notes in the plain graph (lite) are shown while its head is
 
 test("a note on a range heads it (above its first line); a note on one line goes under it", async () => {
   const { PrMethods } = await import("../../mods/git-graph/pr.js");
-  const g = { prReviewing: () => true, filesWidth: () => 300, width: 900, prFindings: PrMethods.prFindings, prPlanFindingIds: PrMethods.prPlanFindingIds, prPlanItems: PrMethods.prPlanItems, prPlanLive: PrMethods.prPlanLive,
+  const g = { prReviewing: () => true, filesWidth: () => 300, reviewWidth: () => 900, width: 900, prFindings: PrMethods.prFindings, prPlanFindingIds: PrMethods.prPlanFindingIds, prPlanItems: PrMethods.prPlanItems, prPlanLive: PrMethods.prPlanLive,
     pr: { findings: [{ id: "F1", severity: "high", title: "t", path: "a.js", line: 3 }], fAt: -1, lAt: -1, tAt: -1, threads: [] },
     prLooks: () => [{ path: "a.js", line: 2, end_line: 4, why: "w" }], prDraftComments: () => [] };
   const rows = [1, 2, 3, 4, 5].map((n) => ({ kind: " ", number: n, text: `l${n}` }));
@@ -142,7 +142,7 @@ test("draft comments sit on their lines in the diff, marked Draft; one on the ol
   const { PrMethods } = await import("../../mods/git-graph/pr.js");
   const { draftOf, draftNotes } = await import("../../lib/prflow.js");
   const notes = draftNotes(draftOf(VIEW));
-  const g = { prReviewing: () => true, filesWidth: () => 300, width: 900, prLooks: () => [], prDraftComments: () => notes, prFindings: PrMethods.prFindings, prPlanFindingIds: PrMethods.prPlanFindingIds, prPlanItems: PrMethods.prPlanItems, prPlanLive: PrMethods.prPlanLive,
+  const g = { prReviewing: () => true, filesWidth: () => 300, reviewWidth: () => 900, width: 900, prLooks: () => [], prDraftComments: () => notes, prFindings: PrMethods.prFindings, prPlanFindingIds: PrMethods.prPlanFindingIds, prPlanItems: PrMethods.prPlanItems, prPlanLive: PrMethods.prPlanLive,
     pr: { findings: [{ id: "F2", severity: "medium", title: "t", path: "lib/x.js", line: 12 }], fAt: -1, lAt: -1, tAt: -1, dAt: 0, threads: [] } };
   const rows = [6, 7, 8, 9, 10, 11, 12].map((n) => ({ kind: " ", number: n, text: `l${n}` }));
   const label = (r) => (r.kind === "F" ? `[${r.severity}:${r.text.split(":")[0]}${r.cur ? "*" : ""}]` : r.number);
@@ -304,7 +304,7 @@ test("plan items with a code place are stops on the reading path, after findings
 test("a finding the fix plan takes up is said once, by the plan: out of FINDINGS and the diff, its mark naming the item and verdict", async () => {
   const { PrMethods } = await import("../../mods/git-graph/pr.js");
   const findings = [{ id: "F2", severity: "low", title: "nit", path: "a.py", line: 3, fix: "rename it" }, { id: "F5", severity: "medium", title: "other", path: "a.py", line: 5 }];
-  const g = { prReviewing: () => true, filesWidth: () => 300, width: 900, prLooks: () => [], prDraftComments: () => [], prFindings: PrMethods.prFindings, prPlanFindingIds: PrMethods.prPlanFindingIds, prPlanItems: PrMethods.prPlanItems, prPlanLive: PrMethods.prPlanLive,
+  const g = { prReviewing: () => true, filesWidth: () => 300, reviewWidth: () => 900, width: 900, prLooks: () => [], prDraftComments: () => [], prFindings: PrMethods.prFindings, prPlanFindingIds: PrMethods.prPlanFindingIds, prPlanItems: PrMethods.prPlanItems, prPlanLive: PrMethods.prPlanLive,
     pr: { findings, plan: PLAN, fAt: -1, lAt: -1, tAt: -1, dAt: -1, pAt: -1, threads: [] } };
   assert.deepEqual(PrMethods.prFindings.call(g).map((f) => f.id), ["F5"], "F2 is the plan's item F2");
   assert.deepEqual(PrMethods.prFindings.call({ ...g, pr: { ...g.pr, plan: null } }).map((f) => f.id), ["F2", "F5"], "no plan: all of them");
@@ -358,7 +358,7 @@ test("a finished fix round is history: no stops or notes on the diff, its findin
   const { PrMethods } = await import("../../mods/git-graph/pr.js");
   const done = { ...PLAN, state: "done", items: PLAN.items.map((x) => (x.id === "F2" ? { ...x, verdict: "fix" } : x)) };
   const findings = [{ id: "F2", severity: "low", title: "nit", path: "a.py", line: 3, status: "fixed" }];
-  const g = { prReviewing: () => true, filesWidth: () => 300, width: 900, prLooks: () => [], prDraftComments: () => [], prFindings: PrMethods.prFindings, prPlanFindingIds: PrMethods.prPlanFindingIds,
+  const g = { prReviewing: () => true, filesWidth: () => 300, reviewWidth: () => 900, width: 900, prLooks: () => [], prDraftComments: () => [], prFindings: PrMethods.prFindings, prPlanFindingIds: PrMethods.prPlanFindingIds,
     prPlanItems: PrMethods.prPlanItems, prPlanLive: PrMethods.prPlanLive, prPlanOutcome: PrMethods.prPlanOutcome,
     pr: { findings: [], view: { findings }, plan: done, fAt: -1, lAt: -1, tAt: -1, dAt: -1, pAt: -1, threads: [] } };
   assert.deepEqual(PrMethods.prPlanItems.call(g), [], "no stops");

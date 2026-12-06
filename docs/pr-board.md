@@ -141,7 +141,7 @@ notes, findings, threads and viewed marks as the PR view does, without its bar.
   still runs its own readiness checks.
 - **Actions that need a model** (`review`, `fix`, `post`, `copy`, `ready`, `ping`, `nudge`, `split`, and
   `merge`'s checklist) go to **the PR's own agent tab**:
-  - The tab is named after the PR (`acme-api#506`). It lives in the "PR Reviews" space, set by `pr_space` in
+  - The tab is named after the PR: `PR #506`, with its repository (`PR #506 acme-api`) only while another PR in the queue has the same number. Tabs named another way (`acme-api#506`, `#506 acme-api`) are renamed. It lives in the "PR Reviews" space, set by `pr_space` in
     the settings, and opens in your local checkout of the repository when there is one.
   - A new tab starts from pr-flow's own opening message for a fresh session (`pr-flow prompt <pr> <verb>
     --json`, pr-flow 0.31.0, the `prompt` capability): `tab.new {argv: ["claude", "<prompt>"]}`. The prompt
@@ -150,7 +150,9 @@ notes, findings, threads and viewed marks as the PR view does, without its bar.
     `tab.new {argv: ["claude"], task: "/pr-flow:inbox review 506"}`.
   - If the PR already has a tab, pr-board brings that tab forward and types the command into it with
     `hc send`, so each PR keeps one conversation.
-  - When a PR is merged, closed or approved, pr-board offers to close its tab.
+  - When a PR is merged or closed, its tab closes by itself, with a toast: only a tab that holds just its agent, idle
+    or done (a working agent, one waiting for you, or a second pane keep it). pr-board looks at most every 2 minutes,
+    for tabs in the PR space whose PR left the queue, and asks GitHub once per PR per 10 minutes while it stays open.
 - **Its tab, to talk about the PR** (**tab ↗** in the details, or `t`): brings the PR's tab forward, or, when it
   has none, opens one with no action, for a conversation about the PR. The tab starts from an opening message pr-board writes itself: the PR's title,
   link, your role, its branches and checkout, then "read it, say in a sentence or two what it does, wait for

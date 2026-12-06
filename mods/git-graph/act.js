@@ -157,17 +157,21 @@ export function openAt(path, on) {
   return { space, pane, spaceOf };
 }
 
-// Local change: a worktree as a tab in the space the graph was opened in (`home`): the tab it
-// has there, else a new one named after the branch in words. Other spaces may have it open
-// too. `graph`, the graph's own dialog, closes, as what's wanted is behind it.
+// Local change: goes to a worktree where it's open: a tab of the space the graph was opened in (`home`), else a
+// space that's there now, else a tab in it in any space on its machine. Only when it's open nowhere, a new tab
+// in `home` named after the branch in words. `graph`, the graph's own dialog, closes, as what's wanted is behind it.
 export function goToWorktree(path, branch, on, graph, home) {
   const inside = (dir) => dir === path || Boolean(dir?.startsWith(`${path}/`));
   const space = spaces().find((s) => s.id === home) ?? spaces().find((s) => s.active);
+  const ps = panes();
   const tabs = new Set((space?.tabs ?? []).map((t) => t.id));
-  const pane = panes().find((p) => tabs.has(p.tab) && inside(p.cwd));
+  const pane = ps.find((p) => tabs.has(p.tab) && inside(p.cwd));
   if (graph) closeOverlay(graph);
+  if (pane) { run("space.select", { id: space.id }); return void run("tab.select", { id: pane.tab }); }
+  const at = openAt(path, on);
+  if (at.space) return void run("space.select", { id: at.space.id });
+  if (at.pane) { run("space.select", { id: at.spaceOf.get(at.pane.tab).id }); return void run("tab.select", { id: at.pane.tab }); }
   if (space) run("space.select", { id: space.id });
-  if (pane) return void run("tab.select", { id: pane.tab });
   run("tab.new", { ...(space ? { space: space.id } : {}), folder: path, name: branchTitle(branch) });
 }
 

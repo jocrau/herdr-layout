@@ -8,6 +8,7 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, setBadge } from "herdr";
 import { TYPE } from "./lib/type.js";
+import { unreachable, STALE_OPACITY } from "./lib/reach.js";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -405,11 +406,14 @@ export default class Agents extends View {
       if (detail.get(a.address) == null && seen[`${a.space_name}\u0000`] > 1) detail.set(a.address, label(a));
     }
 
+    const downs = unreachable(); // once per frame, not per row
     const row = (a, i, subs = []) => {
       const pic = avatar(t, a);
       const more = detail.get(a.address);
       // An agent on another machine (`vps/t7`) says which.
       const machine = a.address.includes("/") ? a.address.split("/")[0] : null;
+      // Local change: a machine Herdr can't reach keeps its agents' last status; the row fades and says so.
+      const down = Boolean(machine) && downs.has(machine);
       // Local change: collapsed, an agent is its space's avatar and its status, named in a tooltip (tab · space),
       // as the expanded list shows it; a position number said nothing about which agent it was.
       if (collapsed) {
@@ -424,8 +428,9 @@ export default class Agents extends View {
           .gap(5)
           .rounded(8)
           .when(a.focused, (el) => el.bg(t.selected))
+          .when(down, (el) => el.opacity(STALE_OPACITY))
           .hover((s) => s.bg(t.hover))
-          .tooltip(tip || a.address)
+          .tooltip(down ? `${tip || a.address}\n${machine} is offline: its last status` : tip || a.address)
           .on_click(() => run("pane.focus", { pane: a.pane }))
           .on_mouse_down("right", this.menuFor(a))
           .child(pic ?? div().size(18))
@@ -486,7 +491,10 @@ export default class Agents extends View {
         .child(h_flex().flex_1().min_w(0).gap(5).items_center()
           .child(div().min_w(0).max_w(space ? 150 : 200).truncate().text_color(idle ? t.muted : t.foreground).child(name))
           .when(Boolean(space), el => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`\u00b7 ${space}`))))
-        .when(Boolean(machine), el => el.child(div().text_size(TYPE.hint).text_color(t.dim).child(machine)))
+        .when(down, (el) => el.opacity(STALE_OPACITY))
+        .when(Boolean(machine), el => el.child(div().id(`machine-${a.address}`).text_size(TYPE.hint).text_color(down ? t.ansi3 : t.dim)
+          .when(down, (x) => x.tooltip(`${machine} can't be reached: this is the agent's last status`))
+          .child(down ? `${machine} · offline` : machine)))
         .when(subs.length > 0, el => el.child(fold(a, subs)))
         .when(ctx != null, el => el.child(contextMeter(t, ctx).id(`ctx-${a.address}`)))
         // Pin (on hover) and time share one fixed-width slot, so swapping them

@@ -767,7 +767,7 @@ export const ViewsMethods = {
       ["space", "its first action (answer a question, resume, tail, diff); one that changes the run asks first"],
       ["a f i", "approve, resume (another fix round), drop: the same key on every bead, shown on its button; they ask first"],
       ["p", "answer: the bead's answer field"],
-      ["t v", "its agent session tab, its gate (fleet gate show)"],
+      ["t", "its agent session tab"],
       ["d o", "its diff in the git graph, its PR on GitHub"],
       ["w", "its fleet tail at the bottom"],
       ["- =", "the tail three lines shorter / taller (or drag its top edge; double-click: back to 14)"],

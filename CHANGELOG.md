@@ -7,10 +7,36 @@ First version: the `workbench` layout with `file-browser` (⌘O), `git-graph` (�
 `tabs-graph`, `usage-status` and `sidebar-footer`, and one keymap across the
 dialogs and the fleet pane.
 
+- pr-board: PR tabs are named "PR #275", with the repository only while another PR in the queue has the same number;
+  tabs named the old way are renamed.
+- fleet-board: an approval gate on GitHub ("approve PR #278 on GitHub") is an approve button (`a`) that asks once,
+  then runs `gh pr review --approve` where the fleet lives; the "gate" button (fleet gate show in a terminal) is gone;
+  a gate's PR link no longer reads "https:/278".
+- worktree-support: the automatic clean-up takes only worktrees whose PR merged into the default branch, never
+  agent-fleet's (`.fleet/worktrees`, `.claude/worktrees`): it removed a fleet bead's worktree and branch while the
+  fleet was still merging it into its epic's integration branch.
+- git-graph, worktree-support: a click or double-click on a worktree (sidebar row, or a branch label checked out in
+  another worktree) goes to where it's open, in any space; a new tab only when it's open nowhere.
+- worktree-support: a worktree whose PR merged goes by itself, with a toast, when that loses nothing (no
+  uncommitted changes, its branch fully pushed or exactly the merged head, nothing in use there). Everything else
+  waits for Clean up…; `"auto_clean_worktrees": false` keeps them all.
+- pr-board: a PR's agent tab closes by itself once its PR merged or closed, when it holds just that agent, idle or
+  done; a toast says which. A working agent, one waiting for you, or a second pane keep the tab.
+- pr-board: your own PR's open card says where Atlantis stands on its head (pr-flow 0.56.0): plan ready, plan
+  failed, applied, apply failed (red when it failed), with a "plan ↗" link to the plan comment; the next step reads
+  "Approved: apply with Atlantis" without the plan's URL.
+- fleet-board, pr-board, space-agents: when the machine their state comes from can't be reached, or a read there
+  fails, they keep what they read last, faded, and say so where they give its time: "offline · as of 12m ago",
+  "read failed · as of 3m ago"; an offline machine's agents read "box · offline". Nothing moves.
+- pr-board: a PR pr-flow handed back by itself (pr-flow 0.55.0, `auto_handback`) says so on its open card, as a line,
+  not a button: "Handed back to … automatically · 5m ago", red when it failed, dim when held back; why in the tooltip.
+  `a` also runs pr-flow's Apply with Atlantis on your own approved PR (pr-flow 0.56.0); it approves on colleagues' PRs.
 - Herdr 0.1.19: pane headers come from `pane-head` (from Herdr's new `sheet-pane`): the program and its agent's
   state, on the program's own background colour (a full-screen app and its header read as one), split, zoom and
   close on hover at the right end. Panes you're not in fade a little. The status bar stays: it already says where the
   focused pane is. No rounded corners.
+- git-graph: the PR view's diff scrolls sideways to the end of its longest line with the PR list open (the list's
+  width was counted as diff room, so the scroll stopped short by about that much).
 - git-graph: Delete branch… offers to delete its remote branch too, and Delete remote branch… the local branch of
   its name. The tick is on only when nothing is lost or closed: the remote branch's PR merged or every commit of it in
   the base; the local branch with no commit the remote lacks. An open PR (named), commits merged nowhere, the

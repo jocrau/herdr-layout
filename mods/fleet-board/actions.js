@@ -7,7 +7,7 @@ import { wordsOf, readOnly, shq, graph, asks } from "./model.js";
 
 // A bead's actions by key, the same on every bead (as pr-board's VERB_KEYS): approve a, resume f (another fix
 // round, as fix), drop i (as ignore), session t (its agent tab), tail w, PR o (on GitHub), diff d (as the PR view),
-// gate v, beads b, deps c (its chain: what blocks it, what it blocks); p goes to the answer field. space runs the
+// beads b, deps c (its chain: what blocks it, what it blocks); p goes to the answer field. space runs the
 // first action.
 export const ACTION_KEYS = { approve: "a", resume: "f", drop: "i", session: "t", gate: "v", tail: "w", pr: "o", diff: "d", beads: "b", deps: "c" };
 
@@ -114,6 +114,16 @@ export const ActionsMethods = {
     if (b.state === "parked" && b.gate && !this.busyOn(b.id)) { // while one runs, nothing else to click on its gate
       for (const a of b.gate.actions ?? []) {
         if (a.verb === "answer") continue; // answered right in the details (Send answer), never in an editor
+        // An approval on GitHub ("approve PR #278 on GitHub": text, not a command): approved from here, after one
+        // question, with `gh pr review --approve` where the fleet lives; the PR (o) and its diff (d) to look first.
+        const n = a.verb === "github" ? /\bPR #(\d+)/.exec(a.command ?? "")?.[1] : null;
+        if (n && /\bapprove\b/i.test(a.command ?? "")) {
+          out.push({ label: "approve", key: ACTION_KEYS.approve, tip: `${a.means ?? ""}\ngh pr review ${n} --approve (asks first)`,
+            go: () => (this.confirm?.bead === b.id && this.confirm.label === "approve" ? (this.confirm = null)
+              : this.ask(`Approve PR #${n}?`, `${a.means ?? "A GitHub review approves the merge."} Look at it first: o opens the PR, d its diff.`, "approve",
+                (cx, cwd) => cx.spawn((cx) => this.approvePr(cx, n, b.id, cwd)), `gh pr review ${n} --approve`, b.id)) });
+          continue;
+        }
         const words = wordsOf(a.command), verb = String(a.verb ?? "act");
         const look = words && readOnly(words);
         out.push({ label: verb, key: ACTION_KEYS[verb] ?? null, tip: `${a.means ?? ""}\n${a.command}${verb === "session" && words ? `\n(in a tab named ${b.id})` : look ? "" : words ? "\n(asks first: it changes the run)" : "\n(to copy: not a plain fleet command)"}`,
@@ -123,7 +133,6 @@ export const ActionsMethods = {
             : this.ask(`${verb[0].toUpperCase()}${verb.slice(1)} ${b.id}?`, words ? `${a.means ?? ""}${WHEN[verb] ? ` ${WHEN[verb]}` : ""}`.trim() : `${a.means ?? ""} Not a plain fleet command, so it isn't run from here: copy it.`, verb,
               words ? (cx, cwd) => cx.spawn((cx) => this.runFleet(cx, words, `${verb} ${b.id}`, cwd, b.id, DOING[verb] ?? verb)) : null, a.command, b.id)) });
       }
-      out.push({ label: "gate", key: ACTION_KEYS.gate, tip: `fleet gate show ${b.id}`, go: () => this.inTerminal(["fleet", "gate", "show", b.id], `gate ${b.id}`) });
     }
     if (["running", "interrupted", "waiting for CI", "parked"].includes(b.state) && b.history.length)
       out.push({ label: "tail", key: ACTION_KEYS.tail, tip: "Its last lines at the bottom of the pane, following it (w)", go: () => { this.tailOn = true; this.selId = b.id; } });
@@ -140,6 +149,15 @@ export const ActionsMethods = {
   // branch). None for a bead with nothing to show (dropped before it made a branch).
   diffRange(b) {
     return b.review?.base && b.review?.head ? { ...b.review, title: `${b.id}: ${b.merged_ref ? "what merged" : "what merges"}` } : null;
+  },
+
+  // A bead PR approved on GitHub (an approval gate), where the fleet lives; the run is read again after.
+  async approvePr(cx, n, bead, cwd = this.cwd) {
+    this.busy = { text: "Approving", bead, at: Date.now() }; cx.notify();
+    const r = await fleetExec("gh", ["pr", "review", String(n), "--approve"], { cwd, timeout: 30000 }).catch((e) => ({ code: 1, stderr: String(e?.message ?? e) }));
+    if (r.code === 0) { this.busy = { ...this.busy, until: "read" }; notify({ title: `PR #${n} approved`, body: "The fleet merges it on its next pass.", level: "success", timeout: 4000 }); }
+    else { this.busy = null; notify({ title: `Couldn't approve PR #${n}`, body: (r.stderr || r.stdout || "").trim().slice(0, 300), level: "error", timeout: 10000 }); }
+    this.refresh(cx, true);
   },
 
   // The PR in the browser here: gh asked for its URL where the fleet lives (the repository's clone is there),

@@ -23,5 +23,17 @@ test("a parked bead's actions carry their keys; one without a key (an unknown ga
   ] } };
   const self = { busyOn: () => false, diffRange: () => ({ title: "t", base: "a", head: "b" }), confirm: null };
   const got = ActionsMethods.actions.call(self, b).map((a) => [a.label, a.key]);
-  assert.deepEqual(got, [["resume", "f"], ["approve", "a"], ["poke", null], ["gate", "v"], ["tail", "w"], ["PR #12", "o"], ["diff", "d"], ["beads", "b"], ["deps", "c"]]);
+  assert.deepEqual(got, [["resume", "f"], ["approve", "a"], ["poke", null], ["tail", "w"], ["PR #12", "o"], ["diff", "d"], ["beads", "b"], ["deps", "c"]]);
+});
+
+test("an approval gate on GitHub (text, not a command) is an approve button that asks first", () => {
+  const b = { id: "e.confirm", state: "parked", pr: 278, history: [{}], gate: { id: "g6", kind: "approval", actions: [
+    { verb: "github", command: "approve PR #278 on GitHub", means: "a GitHub review approves the merge" },
+  ] } };
+  const self = { busyOn: () => false, diffRange: () => ({ title: "t", base: "a", head: "b" }), confirm: null,
+    ask(title, detail, label) { this.confirm = { title, label, bead: "e.confirm" }; } };
+  const acts = ActionsMethods.actions.call(self, b);
+  assert.deepEqual(acts.map((a) => [a.label, a.key]).slice(0, 2), [["approve", "a"], ["tail", "w"]]);
+  acts[0].go();
+  assert.equal(self.confirm.title, "Approve PR #278?");
 });

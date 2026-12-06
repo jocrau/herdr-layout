@@ -46,7 +46,12 @@ be open as a tab in several spaces. Right-click it for its menu, which starts wi
 
 A worktree whose pull request was merged or closed, or whose remote branch is gone, is dimmed
 and says so. Its menu starts with **Clean up…**, which shows what would be lost, then removes
-the worktree, deletes the branch and closes its space or tab.
+the worktree, deletes the branch and closes its space or tab. A worktree whose PR merged into the
+default branch goes by itself, with a toast, when that loses nothing: no uncommitted changes, its branch
+fully pushed or exactly the head the PR merged, and no agent working or waiting for you there, no focused
+pane in it. A PR merged into another branch (an epic's integration branch, a stacked PR's base) and
+agent-fleet's worktrees (`.fleet/worktrees`, `.claude/worktrees`) never go by themselves.
+Everything else waits for **Clean up…**.
 
 A repository space's own menu has pull, push and fetch as well.
 
@@ -151,7 +156,7 @@ pane is hidden (it then looks every 2 minutes); clicking it shows the pane.
 | `space` | the bead's first action (answer, resume, tail) |
 | `a` `f` `i` | approve, resume (another fix round), drop: the same key on every bead, shown on its button, as on the PR board; they ask first |
 | `p` | answer: the bead's answer field |
-| `t` `v` `d` `o` | its agent session tab, its gate, its diff in the git graph, its PR on GitHub |
+| `t` `d` `o` | its agent session tab, its diff in the git graph, its PR on GitHub (an approval gate: `a` approves it on GitHub, after asking) |
 | `/` | filter by id or title; `⌫` clears |
 | `w` `b` `0` | tail, beads view, fold the done beads (digits change what's shown) |
 | `-` `=` | the tail three lines shorter or taller |
@@ -231,7 +236,7 @@ shown on its button, so they become habit:
 | `h ←` | out, the same steps back |
 | ⏎ ⇥ | a PR's details open or closed; a section folded or not |
 | `space` | the PR's main action, whichever it is (its agent tab when the agent waits for you) |
-| `a` `m` `v` | approve, merge, review (a self-check on your own PR) |
+| `a` `m` `v` | approve (on your own PR: apply with Atlantis, once approved), merge, review (a self-check on your own PR) |
 | `p` `y` | post, copy your drafted comments |
 | `b` `n` `u` | hand back, ping, nudge |
 | `f` `e` `q` | fix, ready, request reviewers |
@@ -327,6 +332,8 @@ The layout works without settings. These can be set in `~/.config/herdr-app/data
   space, the one shown).
 - `pr_flow`: the `pr-flow.mjs` the PR board runs (default: the newest installed pr-flow plugin);
   `pr_flow_state`: another pr-flow state folder (the demo uses its own copy).
+- `auto_clean_worktrees`: `false` keeps merged worktrees until you clean them up yourself (default: they go by
+  themselves when that loses nothing).
 
 ### The fleet and pr-flow on another machine
 

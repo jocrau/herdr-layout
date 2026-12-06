@@ -16,7 +16,7 @@ import { prRow, sevColor, SEVERITIES, findingsBadge, ciGlyph, alpha, numWidth, r
 import { READ, CHIP, chipWidth, prUrl } from "./git.js";
 import { actionsFor, agentWaits, arrange, moveOf, nextStep, GROUPS } from "./lib/prmodel.js";
 import { tipText } from "./lib/tiptext.js";
-import { PAGE, VIEWER_CLOSED, count, DIFF_ROW } from "./common.js";
+import { PAGE, VIEWER_CLOSED, count, DIFF_ROW, DIFF_CHAR } from "./common.js";
 import { splitter } from "./lib/splitter.js";
 import { fuzzy } from "./lib/fuzzy.js";
 import { TYPE } from "./lib/type.js";
@@ -1497,7 +1497,7 @@ export const PrMethods = {
     ];
     if (!notes.length) return rows;
     const out = [...rows], loose = [];
-    const chars = Math.max(40, Math.floor(((this.width ?? 900) - this.filesWidth() - 80) / 6.6));
+    const chars = Math.max(40, Math.floor((this.reviewWidth() - this.filesWidth() - 80) / DIFF_CHAR));
     for (const n of notes.sort((a, b) => (b.line ?? 0) - (a.line ?? 0))) {
       const i = out.findIndex((r) => (n.side === "LEFT" ? r.kind === "-" : r.kind !== "-") && r.kind !== "F" && r.number === n.line), where = i >= 0 ? "" : `  (line ${n.line ?? "?"}${n.side === "LEFT" ? " of the old side" : ""} isn't in the diff)`;
       const base = { kind: "F", line: n.line, severity: n.severity, tag: n.tag };

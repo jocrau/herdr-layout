@@ -5,9 +5,9 @@ import { v_flex, h_flex, Scrollbar, v_virtual_list } from "gpui-base";
 import { exec, readTextFile, settings, props, shared, setShared, openOverlay, notify } from "herdr";
 import { fileArgs, joinFiles, diffArgs, diffRows, baseCandidates, isBaseBranch, rangeFileArgs, rangeDiffArgs, READ, wrapDiff, ignoringSpace, fileRows, mentions, commitUrl, branchUrl, issueUrl, splitRemote } from "./git.js";
 import { openDialog, showChanges } from "./act.js";
-import { ago, stamp, count, keep, VIEWER_CLOSED, ROW, DIFF_ROW, DETAILS } from "./common.js";
+import { ago, stamp, count, keep, VIEWER_CLOSED, ROW, DIFF_ROW, DIFF_CHAR, DETAILS } from "./common.js";
 import { background } from "./tools.js";
-import { splitter } from "./lib/splitter.js";
+import { splitter, SPLIT } from "./lib/splitter.js";
 import { alpha } from "./lib/prrows.js";
 import { TYPE } from "./lib/type.js";
 
@@ -21,10 +21,15 @@ export const ReviewMethods = {
     return Math.round(Math.max(160, Math.min(want, room - 3 * ROW)));
   },
 
+  // The review's width: the view's, less the PR list beside it in the PR view (⇧L) and that list's edge.
+  reviewWidth() {
+    return (this.width ?? 900) - (this.prMode?.() && this.railOn ? this.railWidth() + SPLIT : 0);
+  },
+
   // Local change: the file list's width: dragged (remembered), else a third of the review;
   // the diff keeps at least 240.
   filesWidth() {
-    const width = this.width ?? 900, want = this.filesSplit ?? Math.min(560, Math.max(300, width * 0.34));
+    const width = this.reviewWidth(), want = this.filesSplit ?? Math.min(560, Math.max(300, width * 0.34));
     return Math.round(Math.max(200, Math.min(want, width - 240)));
   },
 
@@ -240,7 +245,7 @@ export const ReviewMethods = {
       } catch (e) { rows = [{ kind: "", text: `Can't show this diff: ${e?.message ?? e}` }]; }
       if (this.selected === hash && this.details === details && this.diff?.path === file.path) {
         // The PR view: findings under their lines (again when the finding reached changes: raw is the diff alone).
-        this.diff = { path: file.path, raw: rows, width: Math.max(300, ...rows.map((r) => r.text.length * 6.6 + 60)), asFile: whole };
+        this.diff = { path: file.path, raw: rows, width: Math.max(300, ...rows.map((r) => r.text.replace(/\t/g, "    ").length * DIFF_CHAR + 60)), asFile: whole };
         this.diff.rows = this.diffView(this.diff);
         // A whole file opens at its first change, unless a note's line is asked for (prJump).
         if (this.diff.asFile && !this.pr?.jump) { const i = this.diff.rows.findIndex((x) => x.start); if (i > 0) { this.diffAt = i; cx.timer.after(0, () => this.diffScroll.scroll_to_item(i, "center")); } }
@@ -271,9 +276,9 @@ export const ReviewMethods = {
     cx?.timer?.after(0, (cx) => cx.notify());
   },
 
-  // The characters a diff line has room for: the diff's width less the number column, at 11 px monospace.
+  // The characters a diff line has room for: the diff's width less the number column, at DIFF_CHAR px each.
   diffChars() {
-    return Math.max(30, Math.floor(((this.width ?? 900) - this.filesWidth() - 72) / 6.6));
+    return Math.max(30, Math.floor((this.reviewWidth() - this.filesWidth() - 72) / DIFF_CHAR));
   },
 
   // Local change: the review's right side shows the file as it is at the commit (the change marked in it) or the
@@ -299,7 +304,7 @@ export const ReviewMethods = {
   },
 
   // Sideways in the diff: the text moves, the line numbers stay. The widest line sets how far (diff.width).
-  diffRoom() { return Math.max(100, (this.width ?? 900) - this.filesWidth() - 66); },
+  diffRoom() { return Math.max(100, this.reviewWidth() - this.filesWidth() - 66); },
 
   scrollDiffX(dx, cx) {
     const max = Math.max(0, (this.diff?.width ?? 0) - 60 - this.diffRoom());

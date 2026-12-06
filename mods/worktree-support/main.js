@@ -16,10 +16,11 @@
 import { keyFromUrl, lastQueue, openPrView } from "./lib/prflow.js";
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { spaces, machines, panes, run, openOverlay, exec, hc, home, theme, shared, setShared, watchFolder, window, layout, notify } from "herdr";
+import { spaces, machines, panes, run, openOverlay, exec, hc, home, theme, shared, setShared, watchFolder, window, layout, notify, checking } from "herdr";
 import { branchTitle } from "./lib/names.js";
 import { quote, customRemove, removeWorktreeArgs, deleteBranchArgs } from "./lib/worktree.js";
 import { TYPE } from "./lib/type.js";
+import { readSettings } from "./lib/settings.js";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -72,6 +73,16 @@ export function keepReason({ dirty, unpushed, why }) {
   if (dirty === null || unpushed === null) return "couldn't look";
   if (dirty) return `${dirty} uncommitted change${dirty === 1 ? "" : "s"}`;
   return unpushed && why !== "merged" ? `${unpushed} unpushed commit${unpushed === 1 ? "" : "s"}` : null;
+}
+// Whether the automatic clean-up may take a finished worktree on its own (herdr-cxg): its PR merged into the
+// repository's default branch (one merged into an epic's integration branch or a stacked PR's base still has work
+// waiting on it), it loses nothing, and no agent owns its folder: agent-fleet's worktrees (.fleet/worktrees, before
+// 0.30.0 .claude/worktrees, also where Claude Code's own go) are worked by agents no pane shows, and the fleet removes
+// them itself. Everything else waits for "Clean up all finished".
+export function autoCleanable({ why, intact, intoMain, path, main }) {
+  if (why !== "merged" || !intact || !intoMain) return false;
+  const rel = path.startsWith(`${main}/`) ? path.slice(main.length + 1) : null;
+  return !(rel && (rel.startsWith(".fleet/") || rel.startsWith(".claude/worktrees/")));
 }
 const names = (xs) => xs.map((x) => `"${x}"`).join(", ");
 const q = quote;
@@ -136,9 +147,9 @@ async function findEditors() {
 // The last 50 pull requests, newest first, as `gh pr list --state all` lists them, but with each one's CI as
 // GitHub's one rollup state of its last commit: `--json statusCheckRollup` fetches every check of all 50
 // (4 s and 54 kB a minute on a busy repository; this is 1.3 s and 13 kB, same verdicts).
-const PR_QUERY = "query($owner:String!,$name:String!){repository(owner:$owner,name:$name){pullRequests(first:50,"
+const PR_QUERY = "query($owner:String!,$name:String!){repository(owner:$owner,name:$name){defaultBranchRef{name} pullRequests(first:50,"
   + "states:[OPEN,CLOSED,MERGED],orderBy:{field:CREATED_AT,direction:DESC}){nodes{number headRefName isCrossRepository "
-  + "state isDraft url commits(last:1){nodes{commit{statusCheckRollup{state}}}}}}}}";
+  + "state isDraft url headRefOid baseRefName commits(last:1){nodes{commit{statusCheckRollup{state}}}}}}}}";
 const ROLLUP = { SUCCESS: "pass", FAILURE: "fail", ERROR: "fail", PENDING: "pending", EXPECTED: "pending" };
 
 function age(ms) {
@@ -186,6 +197,7 @@ export default class Spaces extends View {
     this.prs = {}; // repo -> branch -> { number, state, draft, url, ci }; absent: not on GitHub
     this.prAsked = {}; // repo -> when gh was last asked
     this.removeCmd = {}; // repo -> its `herdr.worktreeRemove`, or null
+    this.autoAt = {}; this.autoFailed = new Set(); // automatic clean-up: when each repo was looked at; paths that failed
     // Local change: a space's worktree list is folded until you unfold it (remembered per space).
     this.treesOpen = new Set(JSON.parse(localStorage.getItem("worktrees.open") ?? "[]"));
     // Requests from `worktree-actions` (a queue; an older copy wrote a single one); those there at start are old.
@@ -364,8 +376,10 @@ export default class Spaces extends View {
       .map((r) => ({ ...r, why: this.finished(r) })).filter((r) => r.why);
   }
 
-  async askCleanupAll(p) {
-    const repo = p.repoKey, [on, dir] = JSON.parse(repo), main = dir.endsWith("/.git") ? dir.slice(0, -5) : dir;
+  // What a clean-up of repo's finished worktrees would take and keep: { go: [{ line, closes, why, request }], kept },
+  // each looked at now (its branch's tip, commits on no remote and not in its base, uncommitted changes).
+  async lookFinished(repo) {
+    const [on, dir] = JSON.parse(repo), main = dir.endsWith("/.git") ? dir.slice(0, -5) : dir;
     const go = [], kept = [];
     const looked = await Promise.all(this.finishedTrees(repo).map(async (r) => {
       const { path, branch } = r.wt, base = r.g?.base && r.g.base !== branch ? r.g.base : null;
@@ -376,15 +390,57 @@ export default class Spaces extends View {
       const st = await exec("git", ["-C", path, "status", "--porcelain"], { cwd: main, on }).catch(() => null);
       const dirty = st?.code === 0 ? st.stdout.split("\n").filter(Boolean).length : null;
       const keep = keepReason({ dirty, unpushed: n, why: r.why });
-      return { r, sha, keep };
+      return { r, sha, keep, unpushed: n };
     }));
-    for (const { r, sha, keep } of looked) {
+    for (const { r, sha, keep, unpushed } of looked) {
       const { path, branch } = r.wt;
       if (keep) { kept.push(`${branch}: ${keep}`); continue; }
       const closes = closing(path, on);
-      go.push({ line: `${branch} (${r.why})`, closes, request: { action: "cleanup", path, branch, sha, machine: on, main, repoKey: repo,
+      // Loses nothing for sure: no commit on no remote, or the branch is exactly the head its PR merged (a squash
+      // merge leaves those commits on no remote; a commit made after the merge would be lost).
+      const intact = unpushed === 0 || (Boolean(sha) && sha === this.pr(r)?.head);
+      go.push({ line: `${branch} (${r.why})`, closes, why: r.why, intact, intoMain: Boolean(this.pr(r)?.intoMain), request: { action: "cleanup", path, branch, sha, machine: on, main, repoKey: repo,
         close: { spaces: closes.spaces.map((s) => s.id), tabs: closes.tabs.map((t) => t.id) }, remove: this.removeCmd[repo] ?? null, dirty: false } });
     }
+    return { go, kept };
+  }
+
+  // Local change (herdr-ve5; herdr-cxg: see autoCleanable): a merged PR's worktree that loses nothing goes by itself, with a toast, after the PRs
+  // are read (at most every 5 minutes a repository). The same look as the dialog's, plus: its PR merged (a closed
+  // or gone one still asks), its branch exactly the merged head or fully pushed (the dialog also lets a squash
+  // merge's unpushed commits go, after saying so), and nothing there in use: no agent working or waiting for you in a tab that would
+  // close, no focused pane inside. Anything else stays for "Clean up all finished". Off with
+  // "auto_clean_worktrees": false in workbench.json. A worktree that failed once isn't tried again this session.
+  async autoClean(repo, cx) {
+    if (checking()) return; // `herdr-app check` runs a mod's commands for real: never remove anything there
+    if (!(this.trees[repo] ?? []).length || Date.now() - (this.autoAt[repo] ?? 0) < 300000) return;
+    this.autoAt[repo] = Date.now();
+    if ((await readSettings().catch(() => ({}))).auto_clean_worktrees === false) return;
+    if (!this.finishedTrees(repo).some((r) => r.why === "merged")) return;
+    const { go } = await this.lookFinished(repo);
+    const ps = panes();
+    const inUse = (x) => {
+      const path = x.request.path, inside = (c) => typeof c === "string" && (c === path || c.startsWith(`${path}/`));
+      const tabs = new Set([...x.closes.tabs.map((t) => t.id), ...spaces().filter((s) => x.closes.spaces.some((c) => c.id === s.id)).flatMap((s) => s.tabs.map((t) => t.id))]);
+      return ps.some((p) => (tabs.has(p.tab) && (p.status === "working" || p.status === "blocked")) || (p.focused && inside(p.cwd)));
+    };
+    const items = go.filter((x) => autoCleanable({ why: x.why, intact: x.intact, intoMain: x.intoMain, path: x.request.path, main: x.request.main }) && !this.autoFailed.has(x.request.path) && !inUse(x));
+    if (!items.length) return;
+    const done = [], failed = [];
+    for (const x of items) {
+      const r = await this.cleanOne(x.request);
+      if (r.ok) done.push(x.request.branch);
+      else { this.autoFailed.add(x.request.path); failed.push(`${x.request.branch}: ${(r.body ?? r.failed ?? "").split("\n")[0]}`); }
+    }
+    if (done.length) notify({ title: `Cleaned up ${done.length} merged worktree${done.length === 1 ? "" : "s"}`, body: `${done.join(", ")}: nothing was lost.${failed.length ? ` Not: ${failed.join("; ")}` : ""}`,
+      level: failed.length ? "warning" : "success", timeout: 6000 });
+    else if (failed.length) notify({ title: "Automatic clean-up stopped", body: failed.join("; "), level: "warning", timeout: 10000 });
+    await this.listTrees(repo, cx).catch(() => {});
+  }
+
+  async askCleanupAll(p) {
+    const repo = p.repoKey;
+    const { go, kept } = await this.lookFinished(repo);
     if (!go.length) return void notify({ title: "Nothing to clean up", body: kept.length ? `Kept: ${kept.join("; ")}` : "No finished worktrees.", level: "info", timeout: 6000 });
     const tabs = go.reduce((n, x) => n + x.closes.tabs.length, 0), sps = go.reduce((n, x) => n + x.closes.spaces.length, 0);
     const lines = [...go.map((x) => x.line),
@@ -624,8 +680,10 @@ export default class Spaces extends View {
     const byBranch = {};
     // Newest first: a branch reused after a merge shows its latest PR.
     // Only this repository's own branches: a fork's merged `fix-typo` is not your `fix-typo`.
-    const nodes = JSON.parse(r.stdout)?.data?.repository?.pullRequests?.nodes ?? [];
-    for (const p of nodes) if (p && !p.isCrossRepository) byBranch[p.headRefName] ??= { number: p.number, state: p.state, draft: p.isDraft, url: p.url, ci: ci(p) };
+    const data = JSON.parse(r.stdout)?.data?.repository, nodes = data?.pullRequests?.nodes ?? [];
+    const main = data?.defaultBranchRef?.name ?? null;
+    for (const p of nodes) if (p && !p.isCrossRepository) byBranch[p.headRefName] ??= { number: p.number, state: p.state, draft: p.isDraft, url: p.url,
+      head: p.headRefOid ?? null, intoMain: Boolean(main) && p.baseRefName === main, ci: ci(p) };
     this.prs[repo] = byBranch;
   }
 
@@ -639,7 +697,7 @@ export default class Spaces extends View {
     const cfg = await exec("git", ["config", "--get", "herdr.worktreeRemove"], { cwd: dir, on }).catch(() => null);
     this.removeCmd[repo] = cfg?.code === 0 ? cfg.stdout.trim() || null : null;
     // On its own: the network mustn't hold up the rows.
-    cx.spawn(async (cx) => { await this.loadPrs(repo, dir, on).catch(() => {}); cx.notify(); });
+    cx.spawn(async (cx) => { await this.loadPrs(repo, dir, on).catch(() => {}); cx.notify(); await this.autoClean(repo, cx).catch(() => {}); });
     const list = [];
     for (const block of r.stdout.split("\n\n").slice(1)) {
       const lines = block.split("\n");
@@ -863,25 +921,21 @@ export default class Spaces extends View {
   // A worktree with no space: a click goes to a space opened there since, else to a
   // tab of the repo's space already in the worktree, else does nothing. Opening
   // a space or a tab there is the right-click menu's.
-  // (Local change: upstream opens a new space.)
+  // (Local change: upstream opens a new space. A double-click goes where a click does; only when the worktree is
+  // open nowhere, it opens a tab there in this space.)
   looseRow(r, t) {
     const { wt, w, g, tree } = r;
     const name = wt.branch ?? base(wt.path);
-    // Local change: a double-click opens it as a tab in this space (or shows the one it has).
     const open = (e) => {
-      if ((e?.click_count ?? 1) >= 2) {
-        const tab = this.tabIn(w, wt.path);
-        run("space.select", { id: w.id });
-        return void (tab ? run("tab.select", { id: tab }) : run("tab.new", { space: w.id, folder: wt.path, name: branchTitle(wt.branch) || undefined }));
-      }
+      const again = (e?.click_count ?? 1) >= 2;
       const s = this.spaceAt(wt.path);
       if (s) return run("space.select", { id: s.id });
-      // Local change: a tab there in any space, the one you're in first.
-      const order = [...spaces()].sort((a, b) => Number(b.active) - Number(a.active));
+      // Local change: a tab there in any space: this one first, then the one you're in.
+      const order = [w, ...[...spaces()].filter((x) => x.id !== w.id).sort((a, b) => Number(b.active) - Number(a.active))];
       const holder = order.find((x) => (x.machine ?? null) === (w.machine ?? null) && this.tabIn(x, wt.path));
-      if (!holder) return;
-      run("space.select", { id: holder.id });
-      run("tab.select", { id: this.tabIn(holder, wt.path) });
+      if (holder) { run("space.select", { id: holder.id }); return void run("tab.select", { id: this.tabIn(holder, wt.path) }); }
+      // Open nowhere: a double-click opens it as a tab in this space; a click does nothing.
+      if (again) { run("space.select", { id: w.id }); run("tab.new", { space: w.id, folder: wt.path, name: branchTitle(wt.branch) || undefined }); }
     };
     return h_flex()
       .id(`worktree-${w.id}-${wt.key}`)

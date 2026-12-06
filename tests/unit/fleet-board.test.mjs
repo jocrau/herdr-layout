@@ -141,6 +141,8 @@ test("shq makes one shell word of anything", () => {
 test("gate text drops the kind it repeats and shortens paths to their file name", () => {
   assert.equal(gateText({ shown: "questions", reason: "questions: How many?" }), "How many?");
   assert.equal(gateText({ kind: "other", reason: "no handoff at /Users/x/.local/state/a/b/implement-0.handoff.json" }), "no handoff at implement-0.handoff.json");
+  assert.equal(gateText({ kind: "approval", reason: "approval: PR #278 (https://github.com/acme/repo/pull/278) at a1e213036749" }), "PR #278 at a1e213036749", "the PR's URL goes, not mangled into a path");
+  assert.equal(gateText({ kind: "other", reason: "see https://ci.example.com/a/b/c" }), "see https://ci.example.com/a/b/c", "a bare URL stays whole");
 });
 
 test("fix rounds count rounds, not fix sessions", () => {

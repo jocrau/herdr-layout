@@ -7,7 +7,7 @@
 // Keys (when focused), the scheme of the file browser, the beads view, the git graph and the fleet board: j k / ↑ ↓
 // move (over the sections' headings too) · l → in: a folded section opens, an open one goes to its first PR, a PR
 // opens its details, an open PR's actions (← → between them, ⏎ runs one) · h ← out, the same steps back · ⏎ ⇥ details
-// (a heading: fold) · space the PR's main action · each action its own key, shown on its button (a approve, m merge,
+// (a heading: fold) · space the PR's main action · each action its own key, shown on its button (a approve or apply, m merge,
 // v review, p post, y copy, b hand back, n ping, u nudge, f fix, e ready, q request, z later, i ignore, X close, D
 // discard: the same on every PR) · d the PR view · o GitHub
 // · t its agent tab (or a new one to talk) · w its pr-flow job's log in the tail panel at the bottom (- = its height,
@@ -15,11 +15,11 @@
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState, ScrollHandle, Popup } from "gpui-base";
-import { theme, settings, nextCommand, props, layout, notify, watchFolder, checking, closeOverlay, run } from "herdr";
+import { theme, settings, nextCommand, props, layout, notify, watchFolder, checking, closeOverlay, run, exec, spaces } from "herdr";
 import { passBehind } from "./lib/behind.js";
 import { runTestKey } from "./lib/testkeys.js";
 import { navMove, navIndex, moveHelp, HELP_KEYS, HELP_ROW } from "./lib/keymap.js";
-import { readQueue, lastQueue, queueRows, stateDir, doVerb, verbPlan, jobFor, jobText, jobLabel, jobModel, detailJob, jobActive, jobDetail, findingsText, oldFindingsText, jobShow, jobStop, jobTerminal, jobLog, openPrView, talkTab, prTab, tabName, parseKey, draftReady, storedDraft, capabilities, prflowMachine } from "./lib/prflow.js";
+import { prState, finishedTabCandidates, prSpace, tabNames, readQueue, lastQueue, queueRows, stateDir, doVerb, verbPlan, jobFor, jobText, jobLabel, jobModel, detailJob, jobActive, jobDetail, findingsText, oldFindingsText, jobShow, jobStop, jobTerminal, jobLog, openPrView, talkTab, prTab, tabName, parseKey, draftReady, storedDraft, capabilities, prflowMachine } from "./lib/prflow.js";
 import { tabDot, alpha, numWidth } from "./lib/prrows.js";
 import { GROUPS, arrange, moveOf, nextStep, people, waitingOn, splitTitle, ago, actionsFor, agentWaits, agentAtWork, planWaits, placeText, saidAlready, readableTimes } from "./model.js";
 import { tipText } from "./lib/tiptext.js";
@@ -28,6 +28,7 @@ import { boardHeader, boardTop } from "./lib/boardheader.js";
 import { footerBar } from "./lib/bars.js";
 import { tailPanel, TailSize } from "./lib/tailpanel.js";
 import { TYPE } from "./lib/type.js";
+import { staleness, STALE_OPACITY } from "./lib/reach.js";
 
 const LINE = 20, GAP = 6; // a row's first line, and the gap between its columns
 // The board's type scale: one size per kind of text, so text of the same kind reads the same in every group and card.
@@ -44,14 +45,14 @@ const TAIL_EVERY = 3000; // the tail panel re-reads a running job's log this oft
 // Actions that finish what you had to do on the PR (nothing to follow up here): its card closes once one is done.
 const NO_FOLLOW_UP = new Set(["handback", "later", "ignore", "approve", "post", "copy", "discard", "close"]);
 // An action in flight, on its card's status line (pr-flow's label otherwise: "Self-check…").
-const DOING = { approve: "Approving", merge: "Merging", post: "Posting your comments", copy: "Copying your comments", handback: "Handing back",
+const DOING = { approve: "Approving", apply: "Applying with Atlantis", merge: "Merging", post: "Posting your comments", copy: "Copying your comments", handback: "Handing back",
   later: "Putting off", ignore: "Ignoring", close: "Closing", discard: "Discarding the draft", ping: "Pinging", nudge: "Nudging", ready: "Asking for reviews",
   review: "Starting the review", fix: "Starting the fix", split: "Planning the split" };
 const HOLD_AFTER_KEY = 4000; // the order holds this long after a key or click in the pane (and while the pointer is over it)
 const MOVED_FLASH = 4000; // a PR that moved shows in its new place this long
 // Each action's own key, the same on every PR (muscle memory): mnemonic letters clear of the navigation keys;
 // capitals for those that end something. space is always the PR's main action, whichever it is.
-const VERB_KEYS = { review: "v", check: "v", approve: "a", post: "p", copy: "y", handback: "b", ping: "n", nudge: "u", fix: "f",
+const VERB_KEYS = { review: "v", check: "v", approve: "a", apply: "a", post: "p", copy: "y", handback: "b", ping: "n", nudge: "u", fix: "f",
   ready: "e", request: "q", merge: "m", later: "z", ignore: "i", close: "shift-x", discard: "shift-d" };
 const keyLabel = (k) => (k?.startsWith("shift-") ? k.slice(6).toUpperCase() : k);
 const isGrp = (x) => typeof x === "string" && x.startsWith("grp:"); // a section heading in the order, "grp:<group>"
@@ -148,13 +149,50 @@ export default class PrBoard extends View {
     const mine = (this.reads = (this.reads ?? 0) + 1);
     this.loading = sync ? "sync" : "read"; this.loadingAt = Date.now(); cx.notify();
     let q;
-    try { q = await readQueue({ sync: Boolean(sync), maxAge: sync === "force" ? null : "10m" }); }
+    try { this.on = await prflowMachine(); q = await readQueue({ sync: Boolean(sync), maxAge: sync === "force" ? null : "10m" }); }
     catch (e) { q = { error: `reading pr-flow's queue failed: ${e?.message ?? e}` }; }
     if (mine !== this.reads) return;
     this.loading = null; this.readAt = Date.now();
     if (q.error) this.err = q.error;
-    else { this.q = q; this.err = null; if (sync) this.lastSync = Date.now(); }
+    else { this.q = q; this.err = null; if (sync) this.lastSync = Date.now(); this.closeFinishedTabs(); }
     cx.notify();
+  }
+
+  // A PR's agent tab goes by itself once the PR merged or closed (herdr-3aa): nothing is left to do in it. Only
+  // a tab that holds just that agent, idle or done (not working, not waiting for you); a toast says which. Tabs are
+  // named `repo#N`, so each PR's whole key is remembered from the queue reads (kept across restarts). At most
+  // every 2 minutes; GitHub is asked once per PR per 10 minutes while it stays open.
+  async closeFinishedTabs() {
+    if (props()?.overlay || this.closingTabs || Date.now() - (this.tabsCheckedAt ?? 0) < 120000) return;
+    this.closingTabs = true; this.tabsCheckedAt = Date.now();
+    try {
+      const rows = queueRows(this.q), listed = new Set(rows.map((r) => r.key));
+      let keys = {};
+      try { keys = JSON.parse(localStorage.getItem("tabKeys") ?? "{}") ?? {}; } catch { keys = {}; }
+      for (const r of rows) for (const n of tabNames(r.key)) keys[n] = r.key;
+      const names = Object.keys(keys);
+      if (names.length > 300) for (const n of names.slice(0, names.length - 300)) delete keys[n];
+      try { localStorage.setItem("tabKeys", JSON.stringify(keys)); } catch {}
+      const space = await prSpace();
+      if (!space) return;
+      // A tab named another way ("repo#275", "#275 repo", or with its repository no longer needed): renamed to
+      // the PR's name now ("PR #275").
+      for (const tab of (spaces() ?? []).find((s) => s.id === space)?.tabs ?? []) {
+        const key = keys[tab.name];
+        if (key && tabNames(key).includes(tab.name) && tab.name !== tabName(key)) run("tab.rename", { id: tab.id, name: tabName(key) });
+      }
+      this.openChecked ??= new Map(); // key -> when GitHub last said it's still open
+      for (const c of finishedTabCandidates(space, keys, listed)) {
+        if (Date.now() - (this.openChecked.get(c.key) ?? 0) < 600000) continue;
+        const st = await prState(c.key);
+        if (st === "OPEN" || st === null) { this.openChecked.set(c.key, Date.now()); continue; }
+        // Still the same tab, still quiet: the agent may have started meanwhile.
+        if (!finishedTabCandidates(space, keys, listed).some((x) => x.tab === c.tab)) continue;
+        run("tab.close", { id: c.tab, confirmed: true });
+        notify({ title: `${c.short} ${st === "MERGED" ? "merged" : "closed"}`, body: "Its agent tab is closed: nothing was left to do in it.", level: "info", timeout: 4000 });
+      }
+    } catch { /* the next read tries again */ }
+    finally { this.closingTabs = false; }
   }
 
   // pr-flow's state folder: a recorded step (events.jsonl) or a PR's record changing means the queue did.
@@ -443,6 +481,11 @@ export default class PrBoard extends View {
     return !f || `#${r.key.split("#")[1]} ${r.short} ${r.title} ${r.author}`.toLowerCase().includes(f);
   }
 
+  // The queue on screen, when it couldn't be read again: { tag, text, tip } (lib/reach.js), else null.
+  staleNow() {
+    return this.q ? staleness(this.on ?? null, { readOk: this.q.at ?? 0, failed: Boolean(this.err), error: this.err ?? "" }) : null;
+  }
+
   header(t) {
     const rows = this.rows(), needs = rows.filter((r) => moveOf(r)[0] === "you" && !agentAtWork(r));
     // While the order holds, a PR that just came to Your move still sits where it was (folded, maybe): the count
@@ -450,8 +493,11 @@ export default class PrBoard extends View {
     const drawnYou = new Set((this.drawnBlocks ?? []).filter((b) => b.group === "you").flatMap((b) => b.keys));
     const heldAway = needs.filter((r) => !drawnYou.has(r.key)).length;
     const syncedAt = this.q?.data?.lastSync ? Date.parse(this.q.data.lastSync) : 0;
-    const synced = syncedAt ? syncedAgo(Date.now() - syncedAt) : "not yet", stale = !syncedAt || Date.now() - syncedAt > 1800000;
+    const synced = syncedAt ? syncedAgo(Date.now() - syncedAt) : "not yet", old = !syncedAt || Date.now() - syncedAt > 1800000;
     const warnings = this.q?.warnings ?? [];
+    // pr-flow's machine can't be reached, or the last read failed: the queue read before stays, faded (render),
+    // and the synced fact says how old it is instead.
+    const stale = this.staleNow();
     return boardTop(t,
       boardHeader(t, {
         mod: "pr-board", title: "PRs",
@@ -460,13 +506,14 @@ export default class PrBoard extends View {
             ...(heldAway && this.snap ? { tip: tipText(`${heldAway} still where ${heldAway > 1 ? "they were" : "it was"} (marked red): the order holds while the pointer is over the pane. Click to show ${heldAway > 1 ? "them" : "it"} in Your move now`),
               onClick: (cx) => { this.letGo = true; cx.notify(); } } : {}) },
           ...(this.newCount ? [{ id: "pr-new", text: `+${this.newCount} new`, color: t.accent, tip: "New in the queue: shown when the pointer leaves the pane (the order holds while you work in it)" }] : []),
-          { id: "pr-synced", text: `${this.q?.data?.tracked ?? 0} tracked · synced ${synced}`, color: stale ? t.ansi3 : t.dim,
-            tip: stale ? "pr-flow hasn't synced with GitHub for a while: s syncs now" : "When pr-flow last asked GitHub" },
+          stale ? { id: "pr-synced", text: `${this.q?.data?.tracked ?? 0} tracked · ${stale.text}`, color: t.ansi3, tip: tipText(stale.tip) }
+            : { id: "pr-synced", text: `${this.q?.data?.tracked ?? 0} tracked · synced ${synced}`, color: old ? t.ansi3 : t.dim,
+              tip: old ? "pr-flow hasn't synced with GitHub for a while: s syncs now" : "When pr-flow last asked GitHub" },
         ],
         buttons: [{ id: "pr-sync", label: "↻", tip: tipText("Sync with GitHub now (s)"), color: this.loading ? t.accent : null,
           pulse: Boolean(this.loading), onClick: (cx) => this.read(cx, "force") }],
       }),
-      this.err ? div().w_full().text_size(TYPE.meta).text_color(t.ansi1).child(this.err) : null,
+      this.err && stale?.tag !== "offline" ? div().w_full().text_size(TYPE.meta).text_color(t.ansi1).child(this.err) : null,
       ...warnings.map((w) => div().w_full().text_size(TYPE.meta).text_color(t.ansi3).child(w)));
   }
 
@@ -582,6 +629,8 @@ export default class PrBoard extends View {
     return v_flex().pl(textAt(numW)).pr(10).pt(2).pb(8).gap(10).bg(alpha(t.raised, "aa"))
       .child(v_flex().gap(5)
         .when(Boolean(job), (e) => e.child(this.jobLine(t, r, job, link)))
+        .when(Boolean(rec.autoHandback), (e) => e.child(this.handbackLine(t, r, rec.autoHandback)))
+        .when(Boolean(rec.atlantis), (e) => e.child(this.atlantisLine(t, r, rec.atlantis, link)))
         .children(reasons.filter((x) => !(draft && /draft ready/i.test(x))).slice(0, 3).map((x) => div().text_size(TYPE.body).text_color(t.foreground).child(readableTimes(x))))
         .child(actions))
       .child(where);
@@ -610,6 +659,32 @@ export default class PrBoard extends View {
         active ? "What the agent is doing, followed in the tail at the bottom (w): its words, commands and errors" : "What the agent did, in the tail at the bottom (w): its words, commands, errors and result",
         (_e, cx) => { this.sel = r.key; this.toggleTail(cx); cx.notify(); }, this.tailOn && this.tail.id === j.id, "w"))
       .when(active, (e) => e.child(link(`pr-${r.key}-job-stop`, "stop", "Stop the job (c): pr-flow ends it and releases the PR", (_e, cx) => this.stopJob(r, cx), false, "c")));
+  }
+
+  // pr-flow's automatic hand-back at this head (pr-flow 0.55.0): something that happened, so a line, never a
+  // button. Done quiet, failed red with its error, held back (vetoed) dim with why; when, why and the error in the tooltip.
+  handbackLine(t, r, h) {
+    const to = h.to ? (Array.isArray(h.to) ? h.to.join(", ") : String(h.to)) : "";
+    const when = h.at ? ` · ${ago(Date.now() - Date.parse(h.at))} ago` : "";
+    const what = h.side === "reviewer" ? `assigned back to ${to || "the author"}` : `handed back to ${to || "the reviewer"}`;
+    const text = h.outcome === "failed" ? `Automatic hand-back${to ? ` to ${to}` : ""} failed${when}`
+      : h.outcome === "vetoed" ? `Automatic hand-back${to ? ` to ${to}` : ""} held back${when}`
+      : `${what[0].toUpperCase()}${what.slice(1)} automatically${when}`;
+    const tip = [h.reason, h.error, h.at ? new Date(h.at).toLocaleString() : null].filter(Boolean).join("\n");
+    return div().id(`pr-${r.key}-handback`).w_full().truncate().py(2).text_size(TYPE.meta)
+      .text_color(h.outcome === "failed" ? t.ansi1 : t.dim).when(Boolean(tip), (e) => e.tooltip(tipText(tip))).child(text);
+  }
+
+  // Where Atlantis stands on your PR's head (pr-flow 0.56.0): one meta line, red when its plan or apply failed, and
+  // the plan comment as a link (its URL never in the text; the next step says what to do: apply, a).
+  atlantisLine(t, r, a, link) {
+    const when = a.at ? ` · ${ago(Date.now() - Date.parse(a.at))} ago` : "";
+    const text = { plan: "Atlantis plan ready", "plan-error": "Atlantis plan failed", applied: "Applied with Atlantis", "apply-error": "Atlantis apply failed" }[a.state] ?? `Atlantis: ${a.state}`;
+    const bad = a.state === "plan-error" || a.state === "apply-error";
+    return h_flex().gap(2).items_center()
+      .child(div().id(`pr-${r.key}-atlantis`).flex_1().min_w(0).truncate().py(2).text_size(TYPE.meta).text_color(bad ? t.ansi1 : t.dim)
+        .when(Boolean(a.at), (e) => e.tooltip(tipText(new Date(a.at).toLocaleString()))).child(`${text}${when}`))
+      .when(Boolean(a.plan_url), (e) => e.child(link(`pr-${r.key}-atlantis-plan`, "plan ↗", `Atlantis's plan comment on GitHub\n${a.plan_url}`, () => exec("open", [a.plan_url]).catch(() => null))));
   }
 
   // The tail panel (lib/tailpanel.js, the fleet board's): "self-check #42", following or ended, the job's lines.
@@ -643,7 +718,7 @@ export default class PrBoard extends View {
       ]],
       ["ACT (the same key on every PR; shown on its button)", [
         ["space", "the PR's main action, whichever it is; its agent tab when the agent waits for you; a fix plan in the PR view"],
-        ["a  m", "approve, merge"], ["v", "review (self-check on yours)"], ["p  y", "post, copy your comments"],
+        ["a  m", "approve (apply with Atlantis on yours), merge"], ["v", "review (self-check on yours)"], ["p  y", "post, copy your comments"],
         ["b  n  u", "hand back, ping, nudge"], ["f  e  q", "fix, ready, request reviewers"],
         ["z  i", "later, ignore"], ["X  D", "close, discard the draft"], ["", "outward ones ask first: ⏎ yes, esc no"],
       ]],
@@ -876,7 +951,8 @@ export default class PrBoard extends View {
       .when(this.filtering || Boolean(this.filter), (e) => e.child(h_flex().px(10).py(4).gap(6).items_center().border_b_1().border_color(t.border)
         .child(div().text_size(TYPE.meta).text_color(this.filtering ? t.accent : t.dim).child("/"))
         .child(Input.new(this.filterState).flex_1().text_size(TYPE.meta))))
-      .child(v_flex().id("pr-list").flex_1().min_h(0).pb(8).overflow_y_scrollbar().track_scroll(this.scroll).children(body))
+      .child(v_flex().id("pr-list").flex_1().min_h(0).pb(8).overflow_y_scrollbar().track_scroll(this.scroll)
+        .when(Boolean(this.staleNow()), (e) => e.opacity(STALE_OPACITY)).children(body))
       .when(this.tailOn, (e) => e.child(this.tailView(t, mono)))
       .child(footerBar(h_flex(), t).px(10).gap(6)
         // What the pane is doing for a PR whose card isn't drawn (folded, filtered); a drawn one says it on its status line.

@@ -173,6 +173,7 @@ export const SchedulerMethods = {
   // Shows a snapshot of `target` (a folder, or a folder and an epic). `cached`: one kept from earlier (a run
   // picked), shown while a fresh one is read. this.cwd is the folder: fleet's commands run there.
   show(cx, snap, target, cached = false) {
+    if (!cached) snap.readAt = Date.now(); // how old the run on screen is, when its machine can't be read again
     this.s = snap;
     this.pending = null;
     this.target = target;

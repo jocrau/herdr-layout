@@ -2,6 +2,7 @@
 // The graph's small shared helpers and constants (moved out of graph.js).
 import { spaces, panes, focused, shared, home, updates, run } from "herdr";
 import { depthOf } from "./repos.js";
+import { TYPE } from "./lib/type.js";
 
 // a > b for versions like v1.2.3 (from the update check upstream had, which this copy doesn't run).
 export function newer(a, b) {
@@ -26,6 +27,8 @@ export function location(folder, folderOn = null) {
 export const MORE_ROUNDS = 15; // pages loaded at most to reach a branch or the next match
 
 export const PAGE = 300, ROW = 24, LANE = 12, PAD = 6, DIFF_ROW = 20;
+// A diff character's width: the diff is TYPE.label monospace, whose characters are 0.6 em wide.
+export const DIFF_CHAR = TYPE.label * 0.6;
 // Herdr 0.1.12 zooms a list itself ("Lists in mods follow the zoom"): its row
 // heights and the lines painted in its rows are layout units there, where before
 // they were screen pixels. Asked once: the version doesn't change while running.
