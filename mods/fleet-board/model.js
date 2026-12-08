@@ -58,7 +58,7 @@ export const shq = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
 
 // Lanes groups the steps into three phases, drawn as three shades of one colour from faint to strong, so a
 // bead darkens as it moves along: build (implement, check, fix), review, land (merge, CI). Colour beyond that is
-// only for exceptions (red: sent back, waiting for you). The tooltip still names the step.
+// only for exceptions (red: sent back, waiting for you now; a wait you answered is grey). The tooltip still names the step.
 // What a step does, as Lanes and the details draw it: colour says what (a theme colour's name), height says who.
 // An agent's steps (agent: true, the AGENT_STEPS below) are full bars; checks and the merge, which take no
 // agent, thin lines. A fix is implementing again (the red tick before it says it was sent back).
@@ -128,7 +128,8 @@ export const hm = (ms) => new Date(ms).toTimeString().slice(0, 5);
 export function timeline(b, now) {
   const segs = b.history.map((h) => {
     const live = h.end === null && !h.outcome && b.state === "running";
-    return { ...h, live, to: h.end ?? (live ? now : h.start) };
+    // A step with no recorded start (a merge) is the moment it ended: the time before it was a wait, not work.
+    return h.guessed && h.end ? { ...h, live, start: h.end, to: h.end } : { ...h, live, to: h.end ?? (live ? now : h.start) };
   });
   if (!segs.length) return null;
   const from = segs[0].start, to = Math.max(...segs.map((x) => x.to));
@@ -148,7 +149,116 @@ export function timeline(b, now) {
     if (!r || r.round !== x.round) rounds.push((r = { round: x.round, steps: [], cost: 0 }));
     r.steps.push(x); r.cost += x.cost ?? 0;
   }
-  return { from, to, wall: to - from, agents, checks, queued: Math.max(0, to - from - busy), parts, rounds, live: segs.some((x) => x.live) };
+  // The time it waited for you (its gates, overlaps counted once), out of the time between steps.
+  let you = 0, upTo = from;
+  for (const g of [...(b.gates ?? [])].sort((x, y) => x.opened - y.opened)) {
+    const a = Math.max(g.opened, upTo, from), z = Math.min(g.resolved ?? now, to);
+    if (z > a) { you += z - a; upTo = z; }
+  }
+  const idle = Math.max(0, to - from - busy);
+  return { from, to, wall: to - from, agents, checks, you: Math.min(you, idle), queued: Math.max(0, idle - you), parts, rounds, live: segs.some((x) => x.live) };
+}
+
+// A bead's events worth a line in its details (fleet events, grepped for its id): what each says, and how it reads.
+// `id` the bead; null for an event that isn't worth a line.
+export function eventNote(e, id) {
+  const d = e.detail ?? {}, mine = e.bead === id;
+  const n = (xs) => (xs?.length ?? 0);
+  switch (e.type) {
+    case "merge.rebased": return mine ? { text: `rebased onto the epic branch${n(d.merged) ? ` (${n(d.merged)} merged since)` : ""}`, tip: (d.merged ?? []).join(", ") } : null;
+    case "merge.pr": return mine ? { text: `opened PR #${d.pr}` } : null;
+    case "merge.conflict": return mine ? { text: "merge conflict", tone: "bad", tip: d.error, why: "a merge conflict" } : null;
+    case "merge.ci_failed": return mine ? { text: `CI failed${d.error ? `: ${String(d.error).replace(/^failing CI checks:\s*/, "")}` : ""}`, tone: "bad", tip: d.error, why: "CI failed" } : null;
+    case "merge.reentered": return mine ? { text: "back in the merge queue" } : null;
+    case "check.restarted": return mine ? { text: "check restarted: the epic branch moved", tone: "warn", tip: d.why } : null;
+    case "checks.proposed": return mine ? { text: "proposed checks", tip: (d.commands ?? []).join("\n") } : null;
+    case "bead.created": return d.from === id ? { text: `filed follow-up ${e.bead}`, tip: d.title, ref: e.bead } : null;
+    case "bead.followup_attached": return d.from === id ? { text: `added to follow-up ${e.bead}`, tip: d.title, ref: e.bead } : null;
+    case "bead.change_proposed": return d.from === id || mine ? { text: "proposed a change to the bead", tip: d.why } : null;
+    case "bead.waits_for": return mine ? { text: `waits for ${(d.beads ?? []).join(", ")}` } : null;
+    case "bead.resumed": return mine ? { text: `went on${n(d.waited_for) ? ` after ${d.waited_for.join(", ")}` : ""}${d.how ? ` (${d.how})` : ""}` } : null;
+    case "bead.dropped": return mine ? { text: `dropped${d.why ? `: ${d.why}` : ""}`, tone: "bad" } : null;
+    case "person.code": return mine ? { text: "you committed outside the steps", tone: "you" } : null;
+    case "train.started": return (d.beads ?? []).includes(id) ? { text: n(d.beads) > 1 ? `in a merge train with ${n(d.beads) - 1} more` : "in a merge train", tip: d.beads.join(", ") } : null;
+    case "train.landed": return (d.beads ?? []).includes(id) ? { text: "its train landed" } : null;
+    default: return null;
+  }
+}
+
+// The bead's life as one list for its details, oldest first, in sections per round (the build, then each fix
+// round, headed by what sent it back): its steps, each wait for you (its gates), the fleet's events about it and,
+// for a minute or more between them, what the time went to. `events`: its fleet events (parsed), or [].
+// Rows: { kind: "step"|"gate"|"note"|"gap", at, ms?, … }; a step carries `session` (fleet tail's label).
+export function story(b, events, now) {
+  const tl = timeline(b, now);
+  if (!tl) return null;
+  const segs = tl.rounds.flatMap((r) => r.steps);
+  const finished = (events ?? []).filter((e) => e.type === "step.finished" || e.type === "step.started");
+  // Turns and effort from step.started / step.finished: the same step and round, at its start or end (±10 s).
+  const near = (type, x, at) => finished.find((e) => e.type === type && e.bead === b.id && e.step === x.step && e.round === x.round && Math.abs(Date.parse(e.ts) - at) < 10000);
+  const rows = [];
+  let seenReview = false;
+  segs.forEach((x, i) => {
+    // A check after the review (no fix or implement since): checked again before the merge, on the newer epic branch.
+    const recheck = x.step === "check" && seenReview;
+    if (x.step === "review") seenReview = true;
+    if (AGENT_STEPS.has(x.step) && x.step !== "review") seenReview = false;
+    const done = x.live ? null : near("step.finished", x, x.to), started = near("step.started", x, x.start);
+    rows.push({ kind: "step", at: x.start, ms: x.guessed ? null : x.to - x.start, end: x.to, step: x, i, recheck,
+      turns: done?.detail?.turns ?? null, effort: started?.detail?.effort ?? null,
+      session: x.step === "merge" ? null : `${x.step}-${x.round ?? 0}` });
+  });
+  for (const g of b.gates ?? []) rows.push({ kind: "gate", at: g.opened, ms: (g.resolved ?? now) - g.opened, end: g.resolved ?? now, gate: g, open: g.resolved === null });
+  for (const e of events ?? []) {
+    const note = eventNote(e, b.id), at = Date.parse(e.ts);
+    if (note && Number.isFinite(at)) rows.push({ kind: "note", at, end: at, ...note });
+  }
+  rows.sort((x, y) => x.at - y.at || (x.kind === "step" ? 1 : 0) - (y.kind === "step" ? 1 : 0));
+  // What the time between busy rows went to: a minute or more gets its own row.
+  const out = [];
+  let end = null, lastStep = null;
+  for (const r of rows) {
+    if (r.kind !== "note" && end !== null && r.at - end >= 60000) {
+      const nextStep = r.kind === "step" ? r.step : null;
+      const text = r.kind === "gate" ? "until it asked you"
+        : nextStep && lastStep && nextStep.wave !== lastStep.wave ? `until wave ${nextStep.wave}`
+        : nextStep?.step === "merge" ? "until it merged" : "for a worker";
+      out.push({ kind: "gap", at: end, ms: r.at - end, end: r.at, text });
+    }
+    out.push(r);
+    if (r.kind !== "note") end = Math.max(end ?? r.end, r.end);
+    if (r.kind === "step") lastStep = r.step;
+  }
+  // A review's verdict, from what came next: a fix with nothing else sending it back asked for changes.
+  out.forEach((r, k) => {
+    if (r.kind !== "step" || r.step.step !== "review" || r.step.live || (r.step.outcome && r.step.outcome !== "done")) return;
+    const after = out.slice(k + 1), next = after.findIndex((x) => x.kind === "step");
+    const between = next < 0 ? after : after.slice(0, next);
+    r.verdict = next < 0 ? null : after[next].step.step === "fix" && !between.some((x) => x.why || (x.kind === "gate" && x.gate.how === "answered"))
+      ? "asked for changes" : "approved";
+  });
+  // Sections: a row belongs to the round of the last step that started by its time (rows before any step: the first).
+  const sections = [];
+  for (const r of out) {
+    const round = r.kind === "step" ? r.step.round ?? 0 : sections.at(-1)?.round ?? segs[0].round ?? 0;
+    let s = sections.at(-1);
+    if (!s || (r.kind === "step" && s.round !== round)) sections.push((s = { round, rows: [], waves: new Set(), cost: 0, why: null }));
+    s.rows.push(r);
+    if (r.kind === "step") { s.waves.add(r.step.wave); s.cost += r.step.cost ?? 0; }
+  }
+  // Why a fix round started: the last thing in the section before that sent it back.
+  for (let k = 1; k < sections.length; k++) {
+    const prev = sections[k - 1].rows;
+    for (let j = prev.length - 1; j >= 0; j--) {
+      const r = prev[j];
+      if (r.kind === "note" && r.why) { sections[k].why = r.why; break; }
+      if (r.kind === "gate" && !r.open && r.gate.how === "answered") { sections[k].why = "your answer"; break; }
+      if (r.kind === "step" && r.step.step === "check" && r.step.outcome && !OK.has(r.step.outcome)) { sections[k].why = r.recheck ? "the re-check failed" : "the check failed"; break; }
+      if (r.kind === "step" && r.step.step === "review") { sections[k].why = "the review asked for changes"; break; }
+      if (r.kind === "step" && r.step.outcome && !OK.has(r.step.outcome)) { sections[k].why = `${r.step.step} ${r.step.outcome.replace(/[-_]/g, " ")}`; break; }
+    }
+  }
+  return { tl, sections };
 }
 
 // Each id as short as it reads: the epic's own beads without the epic (".12", ".snapshot"), others without

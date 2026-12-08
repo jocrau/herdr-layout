@@ -2,8 +2,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { dur, timeline, graph, shortener, natural, wordsOf, readOnly, shq, gateText, fixRounds, tipText, fleetTailLines, clampWindow, zoomWindow, panWindow, waveRanges, waveWindow, nextWave, MIN_WINDOW, mergeWait } from "../../mods/fleet-board/model.js";
-import { normalize, gatesOf, summarize, runKey, parseRuns, parseSnapshot, failure, changedRepos, relevant, stateRoot, epicPhase, statusOf, currentStatus, followupCounts } from "../../mods/fleet-board/snapshot.js";
+import { dur, timeline, story, eventNote, graph, shortener, natural, wordsOf, readOnly, shq, gateText, fixRounds, tipText, fleetTailLines, clampWindow, zoomWindow, panWindow, waveRanges, waveWindow, nextWave, MIN_WINDOW, mergeWait } from "../../mods/fleet-board/model.js";
+import { normalize, gatesOf, approvalGates, approvedOnGitHub, summarize, runKey, parseRuns, parseSnapshot, failure, changedRepos, relevant, stateRoot, epicPhase, statusOf, currentStatus, followupCounts } from "../../mods/fleet-board/snapshot.js";
 
 const T = (min) => new Date(Date.UTC(2026, 10, 16, 10, min)).toISOString();
 const raw = (over = {}) => ({
@@ -104,6 +104,69 @@ test("timeline: agent and check time, a queued gap between waves, rounds", () =>
   assert.deepEqual(gap.waves, [1, 2]);
   assert.deepEqual(tl.rounds.map((r) => [r.round, r.steps.length, r.cost]), [[0, 2, 1], [1, 1, 0.5]]);
   assert.equal(timeline({ state: "queued", history: [] }, 0), null);
+});
+
+test("story: one list of steps, waits for you and fleet events, with each fix round's reason", () => {
+  const M = 60_000, iso = (m) => new Date(m * M).toISOString();
+  const raw = { id: "e.5", state: "done", pr: 623,
+    gates: [{ id: "g1", kind: "approval", shown: "approval", reason: "approval: PR #623", opened: iso(70), resolved: iso(74), how: "withdrawn" }],
+    history: [
+      { step: "implement", round: 0, wave: 12, start: iso(0), end: iso(14), outcome: "done", cost: 4.7 },
+      { step: "check", round: 0, wave: 12, start: iso(14), end: iso(30), outcome: "fail" },
+      { step: "fix", round: 1, wave: 12, start: iso(30), end: iso(32), outcome: "done" },
+      { step: "check", round: 1, wave: 12, start: iso(32), end: iso(57), outcome: "pass" },
+      { step: "review", round: 1, wave: 12, start: iso(57), end: iso(59), outcome: "done" },
+      { step: "check", round: 1, wave: 12, start: iso(59), end: iso(70), outcome: "pass" },
+      { step: "fix", round: 2, wave: 12, start: iso(74.5), end: iso(76), outcome: "done" },
+      { step: "review", round: 2, wave: 12, start: iso(76), end: iso(77), outcome: "done" },
+      { step: "merge", round: 2, wave: 14, start: null, end: iso(95), outcome: "merged" },
+    ] };
+  const b = normalize({ schema: 1, epic: { id: "e", wave: {}, workers: {} }, beads: [raw] }, "/r").beads[0];
+  const ev = (type, m, detail, extra = {}) => ({ type, bead: "e.5", ts: iso(m), detail, ...extra });
+  const events = [
+    ev("step.finished", 14, { status: "done", turns: 79 }, { step: "implement", round: 0 }),
+    ev("merge.rebased", 58.5, { merged: ["e.4"] }),
+    ev("merge.pr", 70.2, { pr: 623 }),
+    ev("merge.conflict", 74.1, { error: "does not rebase cleanly" }),
+    { type: "bead.created", bead: "e.14", ts: iso(77), detail: { from: "e.5", title: "follow-up" } },
+    ev("bead.same_files", 20, { bead: "e.9" }),
+  ];
+  const st = story(b, events, 100 * M);
+  assert.deepEqual(st.sections.map((s) => [s.round, s.why]), [[0, null], [1, "the check failed"], [2, "a merge conflict"]]);
+  const rows = st.sections.flatMap((s) => s.rows);
+  assert.equal(rows.find((r) => r.kind === "step" && r.step.step === "implement").turns, 79);
+  assert.equal(rows.find((r) => r.kind === "step" && r.step.step === "review").verdict, "approved", "the conflict sent it back, not the review");
+  assert.equal(rows.filter((r) => r.recheck).length, 1, "only the check after the review is a re-check, not the one after a fix");
+  assert.ok(rows.some((r) => r.kind === "gate" && r.gate.how === "withdrawn"), "the wait for you is in the list");
+  assert.deepEqual(rows.filter((r) => r.kind === "note").map((r) => r.text),
+    ["rebased onto the epic branch (1 merged since)", "opened PR #623", "merge conflict", "filed follow-up e.14"]);
+  const merge = rows.find((r) => r.kind === "step" && r.step.step === "merge");
+  assert.equal(merge.ms, null, "no recorded start: a moment, not 18 minutes of work");
+  assert.equal(merge.at, 95 * M);
+  assert.deepEqual(rows.filter((r) => r.kind === "gap").map((r) => [r.text, r.ms / M]), [["until wave 14", 18]]);
+  assert.equal(st.tl.you, 4 * M, "the gate's time is yours, not queued");
+  assert.equal(st.tl.checks, (16 + 25 + 11) * M, "the merge's guessed span isn't check time");
+  assert.equal(rows.find((r) => r.kind === "step" && r.step.step === "fix").session, "fix-1");
+  assert.equal(eventNote({ type: "bead.same_files", bead: "e.5", detail: {} }, "e.5"), null);
+});
+
+test("an approval you gave on GitHub shows before the fleet's next wave notices it", () => {
+  const gate = { id: "g2", kind: "approval", shown: "approval", reason: "approval: PR #656 (https://github.com/o/r/pull/656) at d93a2fd84aa0", since: "2026-12-08T11:22:11+00:00" };
+  const raw = { schema: 1, generated: "2026-12-08T12:00:00+00:00", epic: { id: "e", wave: {}, workers: {}, beads: { parked: 1 } },
+    gauges: { parked_waits: [{ bead: "e.2", since: "2026-12-08T11:22:11+00:00" }] },
+    beads: [{ id: "e.2", state: "parked", pr: 656, gate, history: [],
+      gates: [{ id: "g2", kind: "approval", shown: "approval", reason: gate.reason, opened: gate.since, resolved: null, how: null }] }] };
+  assert.deepEqual(approvalGates(raw), [{ bead: "e.2", pr: 656, gate: "g2", head: "d93a2fd84aa0" }]);
+  const yes = new Map([[656, { approved: true, head: "d93a2fd84aa001d8646c6e133d5207260a547907", at: "2026-12-08T11:22:44Z" }]]);
+  const b = normalize(approvedOnGitHub(raw, yes), "/r");
+  assert.equal(b.beads[0].state, "queued");
+  assert.equal(b.beads[0].went, "approved on GitHub");
+  assert.equal(b.beads[0].gates[0].resolved, Date.parse("2026-12-08T11:22:44Z"));
+  assert.equal(b.epic.beads.parked, 0, "not counted as waiting for you");
+  assert.deepEqual(b.gauges.parked_waits, []);
+  const moved = new Map([[656, { approved: true, head: "0123456789ab", at: "2026-12-08T11:22:44Z" }]]);
+  assert.equal(normalize(approvedOnGitHub(raw, moved), "/r").beads[0].state, "parked", "approved at another head: still waits");
+  assert.equal(normalize(approvedOnGitHub(raw, new Map([[656, { approved: false, head: "d93a2fd84aa0" }]])), "/r").beads[0].state, "parked");
 });
 
 test("graph: what each open bead unblocks, and the critical path", () => {

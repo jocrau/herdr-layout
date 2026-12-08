@@ -15,6 +15,15 @@ export const OPEN_PR = "pr-board.open";
 // The open PR view says it's there: { id, at }, renewed every 10 s while it's open (so one that went away
 // without closing is forgotten).
 export const VIEW_OPEN = "pr-board.view";
+// The session verbs the board typed into PRs' agent tabs, per PR: { [key]: { verb, at, stage, head, updated } }
+// (lib/prmodel.js sentOf, sessionWaits).
+export const SENT = "pr-board.sent";
+export function rememberSent(key, sent) {
+  const all = { ...(shared(SENT) ?? {}) };
+  for (const [k, v] of Object.entries(all)) if (!(Date.now() - (v?.at ?? 0) < 12 * 3600 * 1000)) delete all[k];
+  if (sent) all[key] = sent; else delete all[key];
+  setShared(SENT, all);
+}
 const viewOpen = () => { const v = shared(VIEW_OPEN); return Boolean(v?.id) && Date.now() - (v.at ?? 0) < 30000; };
 
 // ---------- running pr-flow
@@ -135,6 +144,9 @@ export function recordOf(f) {
     about: f.summary ?? null, files: f.files ?? null,
     // The fix round's plan, as counts (pr-flow 0.45.0): { state, items, fix }, or null.
     fixPlan: f.fix_plan && typeof f.fix_plan === "object" ? f.fix_plan : null,
+    // Feedback that all came after the last recorded round (pr-flow 0.66.0, capability `new-since-round`):
+    // { at, sha, threads, who, changes_by, comments_by } or null; undefined from an older pr-flow (the board guesses).
+    ...(Object.hasOwn(f, "new_since_round") ? { newSinceRound: f.new_since_round ?? null } : {}),
     // What pr-flow's own hand-back did at this head (pr-flow 0.55.0, capability `auto-handback`):
     // { at, side: author|reviewer, to, outcome: done|failed|vetoed, reason, error }, or null.
     autoHandback: f.auto_handback && typeof f.auto_handback === "object" ? f.auto_handback : null,
@@ -443,7 +455,7 @@ export const lastQueue = () => shared(QUEUE) ?? null;
 // Every PR in the queue, in pr-flow's order: [{ ...item, section, letter, sectionTitle, expanded, rec }].
 export function queueRows(q) {
   if (!q?.data?.sections) return [];
-  return q.data.sections.flatMap((s) => s.items.map((it) => ({ ...it, actions: oneRound(it.actions, it.role), letter: s.letter, sectionTitle: s.title, expanded: s.expanded, suggested: s.verbs, rec: q.records?.[it.key] ?? null, tab: prTab(it.key)?.status ?? null })));
+  return q.data.sections.flatMap((s) => s.items.map((it) => ({ ...it, actions: oneRound(it.actions, it.role), letter: s.letter, sectionTitle: s.title, expanded: s.expanded, suggested: s.verbs, rec: q.records?.[it.key] ?? null, tab: prTab(it.key)?.status ?? null, sent: shared(SENT)?.[it.key] ?? null })));
 }
 
 // pr-flow 0.48 (capability `oneround`): on your own PR one fix round gathers everything (CI, conflicts, threads,
@@ -627,8 +639,8 @@ export async function rewordDraft(key, tone) {
 
 
 // Runs shorthand (`later 63 fri`): [{ verb, key, status, message, task? }], or [{ status: "error", message }].
-export async function act(shorthand) {
-  const r = await prflow(["act", shorthand, "--json"], { timeout: 120000 });
+export async function act(shorthand, extra = []) {
+  const r = await prflow(["act", shorthand, ...extra, "--json"], { timeout: 120000 });
   const d = json(r) ?? (() => { try { return JSON.parse(r.stdout); } catch { return null; } })();
   return Array.isArray(d) ? d : [{ status: "error", message: (r.stderr || r.stdout || `pr-flow exited with ${r.code}`).trim() }];
 }
@@ -878,6 +890,28 @@ export function openPrView(key) {
   openOverlay({ mod: "git-graph", kind: "dialog", width: 0.94, height: 0.9, props: { pr: key } });
 }
 
+// ---------- merging without an agent (pr-flow 0.65.0, capability `merge-script`)
+
+// `merge` on your ready PR is a script pinned to a head (the view's action carries `head`): checked live first.
+export const scriptMerge = (verb, plan) => verb === "merge" && plan?.kind === "script";
+
+// pr-flow's merge checklist on the live head: { ready, items: [{ ok, text }], head, method, bypass }, or null.
+// It exits 1 when something blocks, with the same JSON.
+export async function mergeCheck(key) {
+  const r = await prflow(["merge-check", key, "--json"], { timeout: 60000 });
+  try { const d = JSON.parse(r.stdout); return d && Array.isArray(d.items) ? d : null; } catch { return null; }
+}
+
+// The confirm for a merge from its checklist (pure, for tests): the question, each line marked ✔ ✘ !, whether one
+// yes merges, and the head it's pinned to. Nothing blocks: pr-flow's question; else what blocks, and Fix.
+export function mergeConfirm(check, question, head = null) {
+  if (!check) return { text: question, lines: [], ready: true, head };
+  const lines = check.items.map((x) => ({ ok: x.ok, text: `${x.ok === true ? "✔" : x.ok === false ? "✘" : "!"} ${x.text}` }));
+  const ready = Boolean(check.ready);
+  const text = ready ? question : check.bypass ? `Only rules you can bypass block the merge (${check.bypass}): that's for its agent tab, on your word.` : "Not ready to merge:";
+  return { text, lines: ready ? lines : lines.filter((l) => l.ok !== true), ready, head: check.head ?? head, bypass: check.bypass ?? null };
+}
+
 // Verbs that change something on GitHub without an agent's preview: asked first (an older pr-flow; with its view
 // model, the action's `confirm` says what to ask).
 export const ASK_FIRST = new Set(["approve", "handback"]);
@@ -889,7 +923,7 @@ export const ASK_FIRST = new Set(["approve", "handback"]);
 // ASK_FIRST, as before.
 export function verbPlan(row, verb, verbs) {
   const a = Array.isArray(row?.actions) ? row.actions.find((x) => x.verb === verb) : null;
-  if (a) return { kind: a.kind === "session" ? "agent" : a.kind, confirm: a.kind === "session" ? null : a.confirm ?? null, disabled: a.disabled_reason ?? null, label: a.label ?? verb };
+  if (a) return { kind: a.kind === "session" ? "agent" : a.kind, confirm: a.kind === "session" ? null : a.confirm ?? null, disabled: a.disabled_reason ?? null, label: a.label ?? verb, ...(a.head ? { head: a.head } : {}) };
   const short = row?.short ?? tabName(row?.key ?? "");
   const confirm = !ASK_FIRST.has(verb) ? null : verb === "approve" ? `Approve ${short}? pr-flow checks it's ready first, then approves under your account.` : `Hand ${short} back to its author?`;
   return { kind: verbs?.[verb]?.kind ?? null, confirm, disabled: null, label: verb };
@@ -909,7 +943,7 @@ export const shorthandFor = (verb, short, now = new Date()) =>
 
 // Does `verb` on the PR: an agent's verb in the PR's agent tab, `open` in the browser, the rest through
 // pr-flow's `act` (a result that still needs an agent goes to the tab too). { ok, message }.
-export async function doVerb(verb, key, { url, kind } = {}) {
+export async function doVerb(verb, key, { url, kind, head = null } = {}) {
   const short = parseKey(key)?.short ?? key;
   if (verb === "open") {
     await exec("open", [url ?? `https://github.com/${parseKey(key)?.slug}/pull/${parseKey(key)?.n}`]).catch(() => null);
@@ -929,7 +963,9 @@ export async function doVerb(verb, key, { url, kind } = {}) {
     }
     return toTab();
   }
-  const r = (await act(shorthandFor(verb, short)))[0] ?? { status: "error", message: "pr-flow said nothing" };
+  // A merge pinned to the head it was checked at: pr-flow checks again and refuses, nothing done, if it moved.
+  const extra = verb === "merge" && kind === "script" && head ? ["--head", head] : [];
+  const r = (await act(shorthandFor(verb, short), extra))[0] ?? { status: "error", message: "pr-flow said nothing" };
   if (r.status === "needs-agent") return toTab();
   // job-started: pr-flow ran the verb as a job (its id in r.job); the rows show it from `job list`.
   return { ok: r.status === "done" || r.status === "job-started", message: String(r.message ?? r.status).split("\n")[0], status: r.status };

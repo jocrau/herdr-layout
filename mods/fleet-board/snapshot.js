@@ -12,15 +12,16 @@ export const ms = (iso) => {
 
 
 // A bead's steps with epoch-ms times. A step with no recorded start (a merge: only merge.done says when) starts
-// where the step before it ended, else at its own end; one with neither time is left out.
+// where the step before it ended, else at its own end (`guessed`: Lanes draws it from there, the details as a
+// moment at its end); one with neither time is left out.
 export function steps(history) {
   const out = [];
   for (const h of history) {
     let start = ms(h.start);
-    const end = ms(h.end);
+    const end = ms(h.end), guessed = start === null;
     if (start === null) start = end === null ? null : Math.min(end, out.at(-1)?.end ?? end);
     if (start === null) continue;
-    out.push({ ...h, start, end });
+    out.push(guessed ? { ...h, start, end, guessed } : { ...h, start, end });
   }
   return out;
 }
@@ -192,11 +193,31 @@ export function failure(code, stderr, bin = "fleet") {
 }
 
 // `fleet status --json`'s output for the folder `cwd`, as { ok: true, snap } or { ok: false, kind, message }.
-export function parseSnapshot(stdout, cwd) {
+export function parseSnapshot(stdout, cwd, approvals = null) {
   let raw;
   try { raw = JSON.parse(stdout); } catch { return { ok: false, kind: "error", message: "fleet status --json printed no JSON." }; }
   if (!SCHEMAS.includes(raw?.schema)) return { ok: false, kind: "error", message: `Unknown snapshot schema ${raw?.schema} (this pane reads ${SCHEMAS.join(" and ")}).` };
-  return { ok: true, snap: normalize(raw, cwd) };
+  return { ok: true, snap: normalize(approvals ? approvedOnGitHub(raw, approvals) : raw, cwd) };
+}
+
+// The PRs of beads parked at an approval gate (`fleet status --json`'s raw beads), with the head the gate asks about
+// ("approval: PR #656 (…) at d93a2fd84aa0"): the ones worth asking GitHub whether you approved already.
+export function approvalGates(raw) {
+  return (raw?.beads ?? []).filter((b) => b.state === "parked" && b.gate?.kind === "approval" && b.pr)
+    .map((b) => ({ bead: b.id, pr: b.pr, gate: b.gate.id, head: (b.gate.reason ?? "").match(/\bat ([0-9a-f]{7,40})\b/)?.[1] ?? null }));
+}
+
+// The fleet sees a GitHub approval only when its next wave starts (and that can wait on another wave): until then
+// its gate stays open. `approvals`: pr -> { approved, head, at } from GitHub. A bead approved at the head its gate
+// asks about gets that gate resolved ("approved on GitHub", at the approval's time), so normalize's goneOn shows it
+// waiting for the next wave, not for you. Returns a copy; the rest is untouched.
+export function approvedOnGitHub(raw, approvals) {
+  const want = new Map(approvalGates(raw).map((g) => [g.bead, g]));
+  return { ...raw, beads: (raw.beads ?? []).map((b) => {
+    const g = want.get(b.id), a = g && approvals.get?.(g.pr);
+    if (!a?.approved || !a.head || (g.head && !a.head.startsWith(g.head))) return b;
+    return { ...b, gates: (b.gates ?? []).map((x) => (x.id === g.gate && !x.resolved ? { ...x, resolved: a.at ?? raw.generated ?? null, how: "approved on GitHub" } : x)) };
+  }) };
 }
 
 // `fleet runs --json`'s output as the strip's runs (summarize()'s shape), or null when it isn't that.

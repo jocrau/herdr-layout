@@ -3,12 +3,12 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex, Textarea } from "gpui-base";
 import { theme, run } from "herdr";
-import { STEPS, VIEWS, SPANS, fleetTailLines, SECTIONS, ROW, OK, PHASES, phaseOf, dur, spanLabel, AGENT_STEPS, hm, timeline, gateText, asks, fixRounds, fixSessions, natural, mergedAt, mergeWait, tipText, clampWindow, waveRanges } from "./model.js";
+import { STEPS, VIEWS, SPANS, fleetTailLines, SECTIONS, ROW, OK, PHASES, phaseOf, dur, spanLabel, AGENT_STEPS, hm, story, gateText, asks, fixRounds, fixSessions, natural, mergedAt, mergeWait, tipText, clampWindow, waveRanges } from "./model.js";
 import { phaseColor, shaped, swatch } from "./ui.js";
 import { followupCounts } from "./snapshot.js";
 import { shown } from "./env.js";
 import { boardHeader, boardTop } from "./lib/boardheader.js";
-import { tailPanel } from "./lib/tailpanel.js";
+import { tailPanel, TAIL_KEEP } from "./lib/tailpanel.js";
 import { moveHelp, HELP_ROW } from "./lib/keymap.js";
 import { TYPE } from "./lib/type.js";
 
@@ -18,18 +18,25 @@ export const ViewsMethods = {
   tailPanel(t, mono, short, now) {
     const b = this.tailBead(), same = b && this.tail.id === b.id;
     const active = b && ["running", "parked", "interrupted", "waiting for CI"].includes(b.state);
-    // The lines as the shared panel draws them, converted once per read (not per frame).
-    if (same && this.tailLinesOf !== this.tail) { this.tailLinesOf = this.tail; this.tailLines = fleetTailLines(this.tail.lines); }
-    const note = !b ? "Select a bead to see its tail." : !b.history.length ? "Nothing has run on it yet." : !same ? "Reading…" : null;
+    // The lines as the shared panel draws them, converted once per read (not per frame); a step picked in the
+    // details (its row clicked) shows only that session's lines.
+    const only = this.tailSession?.id === b?.id ? this.tailSession.session : null;
+    if (same && (this.tailLinesOf !== this.tail || this.tailLinesFor !== only)) {
+      this.tailLinesOf = this.tail; this.tailLinesFor = only;
+      this.tailLines = fleetTailLines(this.tail.lines).filter((l) => !only || l.label === only).slice(-TAIL_KEEP);
+    }
+    const note = !b ? "Select a bead to see its tail." : !b.history.length ? "Nothing has run on it yet." : !same ? "Reading…"
+      : only && !this.tailLines.length && !this.tail.error ? `fleet tail has no lines for ${only}${/^(check|prepare)-/.test(only) ? " (it follows agents only, not checks, in this agent-fleet)" : ""}.` : null;
     return tailPanel(t, {
-      mono, size: this.tailSize, pane: this.height, title: b ? short(b.id) : "",
+      mono, size: this.tailSize, pane: this.height, title: b ? `${short(b.id)}${only ? ` · ${only}` : ""}` : "",
+      titleTip: only ? `Only ${only}'s lines: click its row in the details again to close the tail` : "",
       status: b && same ? { text: active ? `following · ${dur(now - this.tail.at)} ago` : "ended", live: active } : null,
       note, error: same ? this.tail.error : null, lines: same ? this.tailLines : [],
       wrap: this.tailWrap, opened: (this.tailOpen ??= new Set()),
       onWrap: b && same && !this.tail.error ? () => { this.tailWrap = !this.tailWrap; } : null,
       onTerminal: b?.history.length ? () => this.inTerminal(["fleet", "tail", b.id, "--follow"], `tail ${b.id}`) : null,
       terminalTip: b ? `fleet tail ${b.id} --follow, in a terminal below` : "",
-      onClose: () => { this.tailOn = false; }, closeTip: "Close the tail (w)",
+      onClose: () => { this.tailOn = false; this.tailSession = null; }, closeTip: "Close the tail (w)",
     });
   },
 
@@ -420,17 +427,19 @@ export const ViewsMethods = {
 
   // Under an open row (the row shows the whole title): the bead's facts, its gate, its steps, its waits, actions.
   details(t, b, g, now) {
-    const tl = timeline(b, now), acts = this.actions(b);
+    const st = story(b, this.events?.id === b.id ? this.events.list : [], now), tl = st?.tl ?? null, acts = this.actions(b);
     const small = (text, color = t.dim) => div().text_size(TYPE.label).text_color(color).child(text);
     // 1. Where the time went: wall time = agents + checks + queued (overlaps aside); then what it changed.
-    const fixes = tl ? tl.rounds.filter((r) => r.round > 0).length : 0;
+    const fixes = st ? st.sections.filter((r) => r.round > 0).length : 0;
     const summary = h_flex().gap(6).flex_wrap().items_center()
       .when(Boolean(tl), (el) => el
         .child(h_flex().id(`sum-${b.id}`).gap(6).items_center().tooltip(`${hm(tl.from)} to ${tl.live ? "now" : hm(tl.to)}`)
           .child(small(dur(tl.wall), t.foreground)).child(small(b.state === "done" ? `start to merge, merged at ${hm(tl.to)}` : tl.live ? "so far" : "start to last step")))
         .when(tl.agents >= 1000, (x) => x.child(small("·")).child(h_flex().id(`sa-${b.id}`).gap(4).tooltip("Agent steps: implement, fix, review").child(small("agents")).child(small(dur(tl.agents), t.muted))))
         .when(tl.checks >= 1000, (x) => x.child(small("·")).child(h_flex().id(`sc-${b.id}`).gap(4).tooltip("Checks, CI and merges").child(small("checks")).child(small(dur(tl.checks), t.muted))))
-        .when(tl.queued >= 60000, (x) => x.child(small("·")).child(h_flex().id(`sq-${b.id}`).gap(4).tooltip("Between steps: waiting for a worker, the next wave or you")
+        .when(tl.you >= 60000, (x) => x.child(small("·")).child(h_flex().id(`sy-${b.id}`).gap(4).tooltip("Waiting for you: its questions, approvals and stops")
+          .child(small("you")).child(small(dur(tl.you), t.muted))))
+        .when(tl.queued >= 60000, (x) => x.child(small("·")).child(h_flex().id(`sq-${b.id}`).gap(4).tooltip("Between steps: waiting for a worker, the next wave or the merge")
           .child(small("queued")).child(small(dur(tl.queued), tl.queued > tl.wall / 2 ? t.ansi3 ?? t.muted : t.muted))))
         .when(fixes > 0, (x) => x.child(small("·")).child(small(`↻${fixes}`, t.ansi1))))
       .when(Boolean(b.cost), (el) => el.child(small("·")).child(small(`$${(b.cost ?? 0).toFixed(2)}`, t.muted)))
@@ -444,15 +453,7 @@ export const ViewsMethods = {
     return v_flex().pl(28).pr(10).pt(2).pb(8).gap(6).bg(t.hover)
       .child(summary)
       .when(Boolean(b.gate), (el) => el.child(this.gateBlock(t, b)))
-      .when(Boolean(tl), (el) => el.child(this.lifeline(t, b, tl)).child(this.stepTable(t, b, tl)))
-      // The times it waited for you, and how each ended.
-      .when(b.gates.length > (b.gate ? 1 : 0), (el) => el.child(v_flex().pt(4).gap(2)
-        .child(div().text_size(TYPE.label).text_color(t.dim).child("WAITED FOR YOU"))
-        .children(b.gates.map((w, i) => h_flex().id(`gw-${b.id}-${i}`).gap(6).items_center().tooltip(tipText(w.reason ?? ""))
-          .child(div().w(14).h(2).rounded(1).flex_none().bg(t.ansi1))
-          .child(div().w(80).truncate().text_size(TYPE.label).text_color(t.muted).child(w.shown ?? w.kind))
-          .child(div().w(44).text_size(TYPE.label).text_color(t.foreground).child(dur((w.resolved ?? now) - w.opened)))
-          .child(div().flex_1().min_w(0).truncate().text_size(TYPE.label).text_color(w.resolved ? t.dim : t.ansi1).child(w.resolved ? (w.how ?? "answered") : "waiting"))))))
+      .when(Boolean(st), (el) => el.child(this.storyList(t, b, st, now)))
       .when(acts.length > 0, (el) => el.child(h_flex().pt(2).gap(4).flex_wrap().children(acts.map((a, i) => div().id(`act-${b.id}-${i}`).px(7).h(20).rounded(5)
         .border_1().border_color(t.border).text_size(TYPE.label).text_color(t.foreground).flex().items_center().gap(4)
         .when(i === 0 && b.state === "parked" && !asks(b) && a.label === "resume", (x) => x.bg(t.accent).border_color(t.accent).text_color(t.background).font_semibold())
@@ -462,74 +463,80 @@ export const ViewsMethods = {
         .child(a.label)))));
   },
 
-  // 2. The bead's life to scale: each step as in Lanes (red where it failed, pulsing while it runs),
-  // the time between steps as a hairline; start and end times underneath.
-  lifeline(t, b, tl) {
-    const bar = h_flex().id(`life-${b.id}`).w_full().h(10).items_center().children(tl.parts.map((p, i) => {
-      if (p.gap) return div().id(`lg-${b.id}-${i}`).flex_grow(p.ms).flex_basis(0).min_w(4).h(10).flex().items_center()
-        .tooltip(`${dur(p.ms)} ${p.waves ? `between waves ${p.waves[0]} and ${p.waves[1]}` : "queued: waiting for a worker"}\n${hm(p.from)} to ${hm(p.to)}`)
-        .child(div().w_full().h(1).bg(t.border));
-      const h = p.step, bad = !h.live && h.outcome && !OK.has(h.outcome);
-      const ph = phaseOf(h.step);
-      return div().id(`ls-${b.id}-${i}`).flex_grow(Math.max(p.ms, 1)).flex_basis(0).min_w(3).h(ph.agent ? 8 : 3).rounded(2)
-        .bg(bad ? t.ansi1 : phaseColor(t, ph)).border_r_1().border_color(t.hover)
-        .when(Boolean(h.live), (el) => el.loop("opacity", { from: 0.45, to: 1, period: 1100 }))
-        .tooltip(`${h.step}${h.round ? `, fix ${h.round}` : ""}, wave ${h.wave}: ${dur(p.ms)}, ${h.live ? "running" : h.outcome ?? "stopped"}${h.model ? `\n${h.runtime ?? ""}/${h.model}` : ""}${h.cost ? `  $${h.cost.toFixed(2)}` : ""}\n${hm(h.start)} to ${h.live ? "now" : hm(h.to)}`);
-    }));
-    return v_flex().gap(1).child(bar)
-      .child(h_flex().justify_between().child(div().text_size(TYPE.hint).text_color(t.dim).child(hm(tl.from)))
-        .child(div().text_size(TYPE.hint).text_color(t.dim).child(tl.live ? "now" : hm(tl.to))));
-  },
-
-  // 3. Step by step, under a heading per round (the build, then each fix round): when each step started, how
-  // long it took and what came of it, in words; a wait of a minute or more between steps gets a row of its own.
-  stepTable(t, b, tl) {
-    const all = tl.rounds.flatMap((r) => r.steps), keep = tl.rounds.slice(-6), earlier = tl.rounds.length - keep.length;
-    const result = (x, i) => {
-      if (x.live) return ["running", t.ansi4];
+  // 2. The bead's life, one row per thing in time order, under a heading per round (the build, then each fix
+  // round with what sent it back): its steps (when, how long, what came of it, the model, turns and cost), each
+  // wait for you, what the fleet did to it (rebased, opened its PR, hit a conflict, filed a follow-up) and, for a
+  // minute or more between them, what that time went to. A step's row tails its session (fleet tail's lines).
+  storyList(t, b, st, now) {
+    const keep = st.sections.slice(-6), earlier = st.sections.length - keep.length;
+    const tone = { bad: t.ansi1, ok: t.ansi2, warn: t.ansi3 ?? t.ansi1, you: t.foreground, live: t.ansi4, muted: t.muted, dim: t.dim };
+    const result = (r) => {
+      const x = r.step;
+      if (x.live) return ["running", "live"];
       const o = x.outcome ?? "";
-      if (o.startsWith("stopped")) return [o.includes(":") ? `stopped: ${o.split(":").slice(1).join(":").trim()}` : "stopped", t.ansi1];
-      if (x.step === "merge") return [o === "merged" || !o ? "merged" : o, OK.has(o) || !o ? t.ansi2 : t.ansi1];
-      if (x.step === "review" && o === "done") {
-        const next = all[i + 1];
-        return next?.step === "fix" ? ["asked for changes", t.ansi3 ?? t.ansi1] : next ? ["approved", t.muted] : ["done", t.muted];
-      }
-      if (o === "pass") return ["passed", t.muted];
-      if (o === "done") return ["done", t.dim];
+      if (o.startsWith("stopped")) return [o.includes(":") ? `stopped: ${o.split(":").slice(1).join(":").trim()}` : "stopped", "bad"];
+      if (x.step === "merge") return [o === "merged" || !o ? `merged${b.pr ? ` · PR #${b.pr}` : ""}` : o, OK.has(o) || !o ? "ok" : "bad"];
+      if (x.step === "review" && o === "changes") return ["asked for changes", "warn"];
+      if (x.step === "review" && o === "done") return r.verdict === "asked for changes" ? ["asked for changes", "warn"] : [r.verdict ?? "done", "muted"];
+      if (o === "pass") return ["passed", "muted"];
+      if (o === "done") return ["done", "dim"];
       const words = { "no-handoff": "gave no handoff file", fail: "failed", error: "failed" };
-      return [words[o] ?? (o.replace(/[-_]/g, " ") || "?"), OK.has(o) ? t.muted : t.ansi1];
+      return [words[o] ?? (o.replace(/[-_]/g, " ") || "?"), OK.has(o) ? "muted" : "bad"];
     };
     const cell = (w, text, color, right = false) => div().w(w).flex_none().text_size(TYPE.label).text_color(color).when(right, (x) => x.text_right()).child(text);
+    const what = (w, text, color, mark) => h_flex().w(w).flex_none().gap(5).items_center().child(mark).child(div().min_w(0).truncate().text_size(TYPE.label).text_color(color).child(text));
+    const rest = (text, color) => div().flex_1().min_w(0).truncate().text_size(TYPE.label).text_color(color).child(text);
+    const only = this.tailSession?.id === b.id ? this.tailSession.session : null;
     const rows = [];
     if (earlier > 0) rows.push(div().text_size(TYPE.label).text_color(t.dim).child(`${earlier} earlier round${earlier > 1 ? "s" : ""}`));
-    let prevEnd = null, prevWave = null;
-    for (const r of keep) {
-      const waves = [...new Set(r.steps.map((x) => x.wave))];
+    keep.forEach((sec, k) => {
+      const waves = [...sec.waves];
       rows.push(h_flex().pt(rows.length ? 4 : 0).gap(8).items_center()
-        .child(div().text_size(TYPE.hint).text_color(t.dim).child(r.round ? `FIX ROUND ${r.round}` : "BUILD"))
+        .child(div().text_size(TYPE.hint).text_color(t.dim).child(sec.round ? `FIX ROUND ${sec.round}${sec.why ? ` · ${sec.why}` : ""}` : "BUILD"))
         .child(div().flex_1().h(1).bg(t.border))
-        .child(div().text_size(TYPE.hint).text_color(t.dim).child(`wave ${waves.length > 1 ? `${waves[0]}–${waves.at(-1)}` : waves[0]}${r.cost > 0 ? ` · $${r.cost.toFixed(2)}` : ""}`)));
-      let seenReview = false;
-      for (const x of r.steps) {
-        const i = all.indexOf(x);
-        if (prevEnd !== null && x.start - prevEnd >= 60000) {
-          rows.push(h_flex().gap(8).items_center()
-            .child(cell(40, "", t.dim)).child(cell(84, "waited", t.dim)).child(cell(40, dur(x.start - prevEnd), t.dim, true))
-            .child(div().flex_1().min_w(0).truncate().text_size(TYPE.label).text_color(t.dim).child(prevWave !== x.wave ? `until wave ${x.wave}` : "for a worker")));
+        .child(div().text_size(TYPE.hint).text_color(t.dim).child(`${waves.length ? `wave ${waves.length > 1 ? `${waves[0]}–${waves.at(-1)}` : waves[0]}` : ""}${sec.cost > 0 ? ` · $${sec.cost.toFixed(2)}` : ""}`)));
+      sec.rows.forEach((r, j) => {
+        const id = `st-${b.id}-${k}-${j}`;
+        if (r.kind === "gap") {
+          rows.push(h_flex().id(id).gap(8).items_center().tooltip(`${hm(r.at)} to ${hm(r.end)}`)
+            .child(cell(40, "", t.dim)).child(cell(84, "waited", t.dim)).child(cell(40, dur(r.ms), t.dim, true)).child(rest(r.text, t.dim)));
+        } else if (r.kind === "gate") {
+          const g = r.gate;
+          rows.push(h_flex().id(id).gap(8).items_center().tooltip(tipText(`waited for you: ${g.shown ?? g.kind}${g.reason ? `\n${g.reason}` : ""}`))
+            .child(cell(40, hm(r.at), t.dim))
+            // Red only while it waits now: an answered wait is routine flow.
+            .child(what(84, "you", r.open ? t.ansi1 : t.foreground, div().w(6).h(2).rounded(1).flex_none().bg(r.open ? t.ansi1 : t.muted)))
+            .child(cell(40, dur(r.ms), t.foreground, true))
+            .child(rest(`${g.shown ?? g.kind}: ${r.open ? "waiting" : g.how ?? "answered"}`, r.open ? t.ansi1 : t.muted)));
+        } else if (r.kind === "note") {
+          rows.push(h_flex().id(id).gap(8).items_center().when(Boolean(r.tip), (x) => x.tooltip(tipText(r.tip)))
+            .child(cell(40, hm(r.at), t.dim))
+            .child(what(84, "fleet", t.dim, div().w(6).h(6).rounded(3).flex_none().border_1().border_color(t.dim)))
+            .child(cell(40, "", t.dim))
+            .child(rest(r.text, tone[r.tone] ?? t.muted)));
+        } else {
+          const x = r.step, [text, tn] = result(r);
+          const extra = [x.model, r.turns ? `${r.turns} turns` : null, x.cost ? `$${x.cost.toFixed(2)}` : null].filter(Boolean).join(" · ");
+          const on = Boolean(r.session) && this.tailOn && !this.depsOn && only === r.session;
+          rows.push(h_flex().id(id).gap(8).items_center().rounded(3)
+            .when(Boolean(r.session), (el) => el.cursor_pointer().hover((h) => h.bg(t.border))
+              // A second click on the step it shows closes the tail.
+              .on_click((_e, cx) => {
+                if (on) { this.tailOn = false; this.tailSession = null; }
+                else { this.tailSession = { id: b.id, session: r.session }; this.tailOn = true; this.depsOn = false; this.selId = b.id; }
+                cx.notify();
+              }))
+            .when(on, (el) => el.bg(t.border))
+            .tooltip(`${x.step}${r.recheck ? ": checked again after a rebase onto the newer epic branch" : ""}, round ${x.round ?? 0}, wave ${x.wave}${x.model ? `\n${x.runtime ?? ""}/${x.model}${r.effort ? `, effort ${r.effort}` : ""}` : ""}${x.guessed ? "\nmerged at this time (its start isn't recorded)" : `\n${hm(x.start)} to ${x.live ? "now" : hm(r.end)}`}${r.session ? `\nclick: ${on ? "close the tail" : `${r.session}'s lines in the tail`}` : ""}`)
+            .child(cell(40, hm(r.at), t.dim))
+            .child(what(84, r.recheck ? "re-check" : x.step, t.foreground, swatch(t, phaseOf(x.step)).w(6)))
+            .child(cell(40, r.ms === null ? "" : dur(r.ms), t.muted, true))
+            .child(h_flex().flex_1().min_w(0).gap(8).items_center()
+              .child(div().flex_none().text_size(TYPE.label).text_color(tone[tn]).when(Boolean(x.live), (el) => el.loop("opacity", { from: 0.45, to: 1, period: 1100 })).child(text))
+              .when(Boolean(extra), (el) => el.child(rest(extra, t.dim)))));
         }
-        const recheck = x.step === "check" && seenReview;
-        if (x.step === "review") seenReview = true;
-        const [text, color] = result(x, i);
-        rows.push(h_flex().id(`st-${b.id}-${i}`).gap(8).items_center()
-          .tooltip(`${x.step}${recheck ? ": checked again after a rebase onto the newer epic branch" : ""}${x.model ? `\n${x.runtime ?? ""}/${x.model}` : ""}${x.cost ? `  $${x.cost.toFixed(2)}` : ""}`)
-          .child(cell(40, hm(x.start), t.dim))
-          .child(h_flex().w(84).flex_none().gap(5).items_center().child(swatch(t, phaseOf(x.step)).w(6))
-            .child(div().text_size(TYPE.label).text_color(t.foreground).child(recheck ? "re-check" : x.step)))
-          .child(cell(40, x.step === "merge" ? "" : dur(x.to - x.start), t.muted, true))
-          .child(div().flex_1().min_w(0).truncate().text_size(TYPE.label).text_color(color).child(text)));
-        prevEnd = x.to; prevWave = x.wave;
-      }
-    }
+      });
+    });
     return v_flex().gap(2).children(rows);
   },
 
@@ -741,9 +748,9 @@ export const ViewsMethods = {
             .tooltip(`merge (waiting): ${w.text}, ${dur(w.to - w.from)} so far`);
           return el.child(w.kind === "next" ? bar.opacity(0.35) : bar.loop("opacity", { from: 0.35, to: 1, period: 1400 }));
         })
-        // Every wait for you: from the gate opening to your answer (or to now while it waits).
+        // Every wait for you: from the gate opening to your answer (grey), or to now while it waits (red).
         .children(b.gates.filter((w) => (w.resolved ?? head) > from && w.opened < to).map((w, i) =>
-          div().id(`wait-${b.id}-${i}`).absolute().top(5).h(2).rounded(1).bg(t.ansi1).left(pos(w.opened)).w(width(w.opened, w.resolved ?? head))
+          div().id(`wait-${b.id}-${i}`).absolute().top(5).h(2).rounded(1).bg(w.resolved ? t.muted : t.ansi1).left(pos(w.opened)).w(width(w.opened, w.resolved ?? head))
             .tooltip(tipText(`waited for you: ${w.shown ?? w.kind}, ${dur((w.resolved ?? now) - w.opened)}${w.resolved ? (w.how ? ` (${w.how})` : "") : " so far"}${w.reason ? `\n${w.reason}` : ""}`))))))));
     const legend = h_flex().px(10).py(8).gap(8).flex_wrap()
       .children(PHASES.map((ph) => h_flex().id(`ph-${ph.id}`).gap(4).items_center().h(12)
@@ -751,7 +758,8 @@ export const ViewsMethods = {
         .child(swatch(t, ph))
         .child(div().text_size(TYPE.label).text_color(t.dim).child(ph.label))))
       .child(h_flex().gap(4).items_center().h(12).child(div().w(2).h(12).rounded(1).bg(t.ansi1)).child(div().text_size(TYPE.label).text_color(t.dim).child("sent back")))
-      .child(h_flex().gap(4).items_center().h(12).child(div().w(14).h(2).bg(t.ansi1)).child(div().text_size(TYPE.label).text_color(t.dim).child("waiting for you")));
+      .child(h_flex().gap(4).items_center().h(12).child(div().w(14).h(2).bg(t.ansi1)).child(div().text_size(TYPE.label).text_color(t.dim).child("waiting for you")))
+      .child(h_flex().gap(4).items_center().h(12).child(div().w(14).h(2).bg(t.muted)).child(div().text_size(TYPE.label).text_color(t.dim).child("waited for you")));
     if (!rows.length) rows.push(div().px(10).py(6).text_size(TYPE.meta).text_color(t.dim).child(win ? `Nothing ran from ${clock(from)} to ${clock(to)}: [ zooms out, { } move, esc goes back to now.` : `Nothing ran in this ${dur(span)}: ] shows more.`));
     // The time axis and the busy row stay put above the scrolling lanes (render() draws them).
     this.pinned = v_flex().border_b_1().border_color(t.border).child(axis).child(concRow);

@@ -4,7 +4,7 @@
 import { exec } from "herdr";
 import { readSettings, settingPath, codeDir } from "./lib/settings.js";
 import { homeOn, pathOf, machineSetting } from "./lib/machine.js";
-import { failure, parseSnapshot, parseRuns, epicPhase, currentStatus } from "./snapshot.js";
+import { failure, parseSnapshot, parseRuns, epicPhase, currentStatus, approvalGates } from "./snapshot.js";
 
 // Which `fleet` to run: "fleet" from the person's PATH, or the one named in the layout's settings,
 // <appHome>/data/workbench.json ({"fleet": "/path/to/fleet"}), e.g. a checkout's scripts/fleet.
@@ -62,12 +62,44 @@ export async function readSnapshot(cwd, epic = null) {
     return { ok: false, kind: "missing", message: `Can't run ${bin}: ${String(e?.message ?? e)}` };
   }
   if (r.code !== 0) return failure(r.code, r.stderr, bin);
-  const out = parseSnapshot(r.stdout, cwd);
+  const out = parseSnapshot(r.stdout, cwd, await githubApprovals(r.stdout, cwd));
   if (out.ok) {
     const phase = await readEpicPhase(out.snap.runDir);
     // The status as the tracker has it now (fleet 0.39), so a triage or close shows without a wave; else the event's.
     out.snap.epicPhase = { ...phase, status: currentStatus(out.snap, phase) };
   }
+  return out;
+}
+
+// Whether you approved the PRs of beads parked at an approval gate already (the fleet notices only at its next
+// wave): pr -> { approved, head, at }, asked of gh where the fleet lives, each PR at most once a minute. null when
+// no bead waits at one.
+const APPROVALS_EVERY = 60000;
+const approvalCache = new Map(); // `${cwd}#${pr}` -> { at, value }
+// After the board's own approve: asked again at the next read, not a minute later.
+export const forgetApproval = (cwd, pr) => approvalCache.delete(`${cwd}#${pr}`);
+async function githubApprovals(stdout, cwd) {
+  let gates;
+  try { gates = approvalGates(JSON.parse(stdout)); } catch { return null; }
+  if (!gates.length) return null;
+  const out = new Map();
+  await Promise.all(gates.map(async ({ pr }) => {
+    const key = `${cwd}#${pr}`, hit = approvalCache.get(key);
+    if (hit && Date.now() - hit.at < APPROVALS_EVERY) { out.set(pr, hit.value); return; }
+    let value = null;
+    try {
+      const r = await fleetExec("gh", ["pr", "view", String(pr), "--json", "reviewDecision,headRefOid,reviews"], { cwd, timeout: 15000 });
+      if (r.code === 0) {
+        const j = JSON.parse(r.stdout);
+        const ok = (j.reviews ?? []).filter((v) => v.state === "APPROVED" && (!v.commit?.oid || v.commit.oid === j.headRefOid));
+        const at = Date.parse(ok.at(-1)?.submittedAt ?? "");
+        // An approving review at the head counts (reviewDecision is empty where no review is required), unless changes are requested.
+        value = { approved: ok.length > 0 && j.reviewDecision !== "CHANGES_REQUESTED", head: j.headRefOid ?? null, at: Number.isFinite(at) ? new Date(at).toISOString() : null };
+      }
+    } catch { /* not known: the gate stays as the fleet has it */ }
+    approvalCache.set(key, { at: Date.now(), value });
+    if (value) out.set(pr, value);
+  }));
   return out;
 }
 
@@ -79,6 +111,16 @@ async function readEpicPhase(runDir) {
     const r = await fleetExec("/usr/bin/grep", ["-F", '"type":"epic.', `${runDir}/events.jsonl`], { timeout: 5000 });
     return epicPhase((r.stdout ?? "").split("\n").filter(Boolean));
   } catch { return { check: null, status: null }; }
+}
+
+// One bead's fleet events (the lines of events.jsonl that name it, as the bead, the one it came from or one of
+// a train's beads), parsed, oldest first. [] when there are none or the file can't be read.
+export async function readBeadEvents(runDir, id) {
+  if (!runDir || !id) return [];
+  try {
+    const r = await fleetExec("/usr/bin/grep", ["-F", `"${id}"`, `${runDir}/events.jsonl`], { timeout: 8000 });
+    return (r.stdout ?? "").split("\n").filter(Boolean).flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } });
+  } catch { return []; }
 }
 
 // `fleet runs --json` (agent-fleet.flow.runs) when this agent-fleet has it: every run with its repository's

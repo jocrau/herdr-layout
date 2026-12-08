@@ -7,6 +7,21 @@ First version: the `workbench` layout with `file-browser` (⌘O), `git-graph` (�
 `tabs-graph`, `usage-status` and `sidebar-footer`, and one keymap across the
 dialogs and the fleet pane.
 
+- fleet-board: a PR you approved on GitHub no longer reads "approval: waiting" until the fleet's next wave notices
+  it: the board asks GitHub (at most once a minute per PR) and shows the bead as "approved on GitHub · next wave",
+  out of Needs you.
+- fleet-board: a bead's details tell its life once, as one list: steps, each wait for you (no separate "Waited for
+  you"), and what the fleet did to it (rebased, opened its PR, merge conflict, CI failed, follow-up filed), with each
+  fix round headed by what sent it back, a review read as approved or asked for changes, and model, turns and cost on
+  agent steps. The bar above it is gone (Lanes keeps it); a merge is the moment it merged, not minutes of check time;
+  the summary counts your waits apart from queued. Red is for what's wrong or waits for you now: a wait you
+  answered is grey, in the details and in Lanes. A click on a step's row tails only that step, a second click closes the tail; done beads have a tail.
+- pr-board: Fix, Merge and Ready aren't typed into a PR's agent tab again while its session waits at its question
+  ("go?", the merge's yes): the card says "Fix plan ready · 1 item (1 fix): go? in its tab" or "Merge waits for your
+  answer in its tab", and the button brings the tab forward. Merge with pr-flow 0.65.0 (`merge-script`) needs no
+  agent: the confirm shows pr-flow's checklist on the live head and one yes merges at that head; what blocks is shown
+  with Fix as the yes. Feedback after a finished fix round reads as new ("Copilot reviewed your fix · 2 new threads",
+  from pr-flow 0.66.0; before it, "New since your fix ·").
 - pr-board: PR tabs are named "PR #275", with the repository only while another PR in the queue has the same number;
   tabs named the old way are renamed.
 - fleet-board: an approval gate on GitHub ("approve PR #278 on GitHub") is an approve button (`a`) that asks once,

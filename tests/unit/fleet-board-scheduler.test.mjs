@@ -35,10 +35,20 @@ test("the strip's scan is due when its time comes, or for a changed run", () => 
 test("the tail is due for a new bead, and again every TAIL_EVERY while it works", () => {
   const bead = (state) => ({ id: "b1", state, history: [{}] });
   const s = (state) => ({ epic: { id: "e", beads: {}, wave: {} }, beads: [bead(state)] });
-  assert.equal(board({ tailOn: true, openId: "b1", s: s("running") }).due(), true, "not read yet");
-  assert.equal(board({ tailOn: true, openId: "b1", s: s("running"), tail: { id: "b1", at: Date.now() } }).due(), false);
-  assert.equal(board({ tailOn: true, openId: "b1", s: s("running"), tail: { id: "b1", at: Date.now() - TAIL_EVERY } }).due(), true);
-  assert.equal(board({ tailOn: true, openId: "b1", s: s("done"), tail: { id: "b1", at: 0 } }).due(), false, "a finished bead's tail stays");
+  assert.equal(board({ tailOn: true, selId: "b1", s: s("running") }).due(), true, "not read yet");
+  assert.equal(board({ tailOn: true, selId: "b1", s: s("running"), tail: { id: "b1", at: Date.now() } }).due(), false);
+  assert.equal(board({ tailOn: true, selId: "b1", s: s("running"), tail: { id: "b1", at: Date.now() - TAIL_EVERY } }).due(), true);
+  assert.equal(board({ tailOn: true, selId: "b1", s: s("done"), tail: { id: "b1", at: 0 } }).due(), false, "a finished bead's tail stays");
+});
+
+test("the open bead's fleet events are due when it opens, and after a read of the run until it is done", () => {
+  const snap = (state) => ({ epic: { id: "e", beads: {}, wave: {} }, beads: [{ id: "b1", state, history: [{}] }] });
+  const run = snap("running"), done = snap("done");
+  assert.equal(board({ openId: "b1", s: run }).due(), true, "not read yet");
+  assert.equal(board({ openId: "b1", s: run, events: { id: "b1", of: run } }).due(), false);
+  assert.equal(board({ openId: "b1", s: { ...run }, events: { id: "b1", of: run } }).due(), true, "the run read again");
+  assert.equal(board({ openId: "b1", s: { ...done }, events: { id: "b1", of: done } }).due(), false, "done: its events stay");
+  assert.equal(board({ selId: "b1", s: run }).due(), false, "selected, not open");
 });
 
 test("the dependency tree (c) is due for a new bead and after each read of the run; the tail isn't read under it", () => {

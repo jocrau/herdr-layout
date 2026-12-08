@@ -2,7 +2,7 @@
 // run), the gate's answer, the diff and beads views. Mixed into FleetBoard.
 import { TextareaState } from "gpui-base";
 import { notify, props, run, exec, openOverlay, spaces } from "herdr";
-import { fleetBin, fleetExec, fleetMachine, shellArgv } from "./fleet.js";
+import { fleetBin, fleetExec, fleetMachine, shellArgv, forgetApproval } from "./fleet.js";
 import { wordsOf, readOnly, shq, graph, asks } from "./model.js";
 
 // A bead's actions by key, the same on every bead (as pr-board's VERB_KEYS): approve a, resume f (another fix
@@ -134,11 +134,15 @@ export const ActionsMethods = {
               words ? (cx, cwd) => cx.spawn((cx) => this.runFleet(cx, words, `${verb} ${b.id}`, cwd, b.id, DOING[verb] ?? verb)) : null, a.command, b.id)) });
       }
     }
-    if (["running", "interrupted", "waiting for CI", "parked"].includes(b.state) && b.history.length)
-      out.push({ label: "tail", key: ACTION_KEYS.tail, tip: "Its last lines at the bottom of the pane, following it (w)", go: () => { this.tailOn = true; this.selId = b.id; } });
+    // Any bead that ran has a tail: an active one's first (space follows it), a finished one's after its PR and diff,
+    // so space still opens those. A step's row in the details tails only that step.
+    const tail = b.history.length ? { label: "tail", key: ACTION_KEYS.tail, tip: "Its last lines at the bottom of the pane, following it while it runs (w)\nA step's row in the details shows only that step's lines", go: () => { this.tailOn = true; this.tailSession = null; this.selId = b.id; } } : null;
+    const active = ["running", "interrupted", "waiting for CI", "parked"].includes(b.state);
+    if (tail && active) out.push(tail);
     if (b.pr) out.push({ label: `PR #${b.pr}`, key: ACTION_KEYS.pr, tip: `gh pr view ${b.pr} --web`, go: () => this.openPr(b.pr) });
     const range = this.diffRange(b);
     if (range) out.push({ label: "diff", key: ACTION_KEYS.diff, tip: `${range.title}\nin the git graph: ${range.base}...${range.head}`, go: () => this.openDiff(range) });
+    if (tail && !active) out.push(tail);
     out.push({ label: "beads", key: ACTION_KEYS.beads, tip: "Show it in the beads view (b), with its details", go: () => this.inBeads(b) });
     out.push({ label: "deps", key: ACTION_KEYS.deps, tip: `What blocks it and what it blocks, at the bottom of the pane (c)\nbd dep tree ${b.id} --direction=both`, go: () => this.showDeps(b) });
     return out;
@@ -155,7 +159,7 @@ export const ActionsMethods = {
   async approvePr(cx, n, bead, cwd = this.cwd) {
     this.busy = { text: "Approving", bead, at: Date.now() }; cx.notify();
     const r = await fleetExec("gh", ["pr", "review", String(n), "--approve"], { cwd, timeout: 30000 }).catch((e) => ({ code: 1, stderr: String(e?.message ?? e) }));
-    if (r.code === 0) { this.busy = { ...this.busy, until: "read" }; notify({ title: `PR #${n} approved`, body: "The fleet merges it on its next pass.", level: "success", timeout: 4000 }); }
+    if (r.code === 0) { forgetApproval(cwd, n); this.busy = { ...this.busy, until: "read" }; notify({ title: `PR #${n} approved`, body: "The fleet merges it on its next pass.", level: "success", timeout: 4000 }); }
     else { this.busy = null; notify({ title: `Couldn't approve PR #${n}`, body: (r.stderr || r.stdout || "").trim().slice(0, 300), level: "error", timeout: 10000 }); }
     this.refresh(cx, true);
   },

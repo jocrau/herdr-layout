@@ -1,7 +1,7 @@
 // Fleet board: the background work: one worker loop (Herdr wakes one sleeping task a mod reliably), the reads,
 // the strip's scan, the tail, the hidden look, the folder watch. Mixed into FleetBoard.
 import { props, panes, spaces, run, watchFolder } from "herdr";
-import { readSnapshot, fleetExec, fleetMachine, readRuns, bdExec } from "./fleet.js";
+import { readSnapshot, fleetExec, fleetMachine, readRuns, bdExec, readBeadEvents } from "./fleet.js";
 import { stateRoot, relevant, summarize, changedRepos, runKey } from "./snapshot.js";
 import { IDLE_POLL, REMOTE_POLL, SCAN_EVERY, DIRTY_EVERY, HIDDEN_CHECK, MIN_GAP, TAIL_EVERY } from "./model.js";
 import { shown, load, save, focusedFolder, targetOf, splitTarget } from "./env.js";
@@ -81,6 +81,7 @@ export const SchedulerMethods = {
           if (await this.readStep(cx, gen)) continue;
           if (await this.tailStep(cx)) continue;
           if (await this.depsStep(cx)) continue;
+          if (await this.eventsStep(cx)) continue;
           if (await this.scanStep(cx)) continue;
           await this.warmStep(cx);
         } else if (!props()?.overlay) await this.lookStep(cx);
@@ -94,7 +95,7 @@ export const SchedulerMethods = {
     const now = Date.now();
     if (this.hidden) return !props()?.overlay && now >= this.nextLook;
     if (this.request && (this.request === "force" || now - this.last >= MIN_GAP)) return true;
-    if (this.tailDue() || this.depsDue()) return true;
+    if (this.tailDue() || this.depsDue() || this.eventsDue()) return true;
     if (this.warmNext()) return true;
     return now - this.scanAt > SCAN_EVERY || this.dirty.has("*")
       || (this.dirty.size > 0 && now - (this.rescanAt ?? 0) >= DIRTY_EVERY);
@@ -223,10 +224,28 @@ export const SchedulerMethods = {
       const r = await fleetExec("fleet", ["tail", b.id, "--repo", cwd, "--full"], { cwd, timeout: 15000 });
       // eslint-disable-next-line no-control-regex
       const lines = (r.stdout || "").replace(/\x1b\[[0-9;]*[A-Za-z]/g, "").split("\n").filter((l) => l.trim());
-      this.tail = { id: b.id, lines: lines.slice(-200), at: Date.now(), error: r.code === 0 ? null : (r.stderr || "").trim().replace(/^fleet: /, "") || `fleet tail exited with ${r.code}` };
+      this.tail = { id: b.id, lines: lines.slice(-2000), at: Date.now(), error: r.code === 0 ? null : (r.stderr || "").trim().replace(/^fleet: /, "") || `fleet tail exited with ${r.code}` };
     } catch (e) {
       this.tail = { id: b.id, lines: [], at: Date.now(), error: String(e?.message ?? e) };
     }
+    cx.notify();
+    return true;
+  },
+
+  // The open bead's fleet events for its details: read when it opens, and again after a read of the run while it
+  // isn't done (a done bead's events don't change).
+  eventsDue() {
+    const b = this.openId ? this.s?.beads.find((x) => x.id === this.openId) : null;
+    if (!b || !b.history.length) return null;
+    const ev = this.events;
+    return ev?.id !== b.id || (ev.of !== this.s && !["done", "dropped"].includes(b.state)) ? b : null;
+  },
+
+  async eventsStep(cx) {
+    const b = this.eventsDue();
+    if (!b) return false;
+    const of = this.s;
+    this.events = { id: b.id, of, list: await readBeadEvents(of.runDir, b.id) };
     cx.notify();
     return true;
   },

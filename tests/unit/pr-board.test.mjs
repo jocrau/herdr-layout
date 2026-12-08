@@ -238,3 +238,78 @@ test("an approved PR's Atlantis step drops the plan's URL: the card links it", (
     next_step: { text: "Approved: apply with Atlantis (plan: https://github.com/o/r/pull/605#issuecomment-1)", problem: false } };
   assert.equal(nextStep(row("MY_MERGE", view, {})).text, "Approved: apply with Atlantis");
 });
+
+// ---------- a session verb's question (herdr-010)
+import { sessionWaits, sentOf, newSinceFix } from "../../mods/pr-board/model.js";
+
+const viewRow = (over = {}) => ({
+  key: "o/r#30", short: "r#30", role: "author", stage: "MY_FEEDBACK", tab: "idle",
+  move: { group: "you", label: "Answer feedback", order: 4 }, next_step: { text: "Answer comments from vic · 2 open threads for you", problem: false },
+  actions: [{ verb: "fix", role: "primary", kind: "session", disabled_reason: null }, { verb: "later", role: "housekeeping", kind: "script" }],
+  rec: { headSha: "326c1b724299ff4a5b2cc8db15f9660f1fe3b0e1", updated: "2026-12-06T23:41:30Z", fixPlan: null },
+  ...over,
+});
+
+test("a fix sent to an idle tab, nothing changed since: the card says the plan waits in its tab, no Fix button", () => {
+  const base = viewRow();
+  const row = { ...base, sent: sentOf("fix", base), rec: { ...base.rec, fixPlan: { state: "dropped", items: 3, fix: 1, sha: base.rec.headSha } } };
+  assert.equal(sessionWaits(row), true);
+  assert.deepEqual(moveOf(row).slice(0, 2), ["you", "Answer its agent"]);
+  assert.equal(nextStep(row).text, "Fix plan ready · 3 items (1 fix): go? in its tab");
+  assert.equal(actionsFor(row).main, null);
+});
+
+test("a merge sent and waiting at its yes: Merge waits for your answer", () => {
+  const base = viewRow({ stage: "MY_MERGE", move: { group: "you", label: "Merge", order: 6 }, actions: [{ verb: "merge", role: "primary", kind: "session" }] });
+  const row = { ...base, sent: sentOf("merge", base) };
+  assert.equal(nextStep(row).text, "Merge waits for your answer in its tab");
+});
+
+test("the session's question is over once the PR moved on: a push, new comments, another stage, a busy tab, or 12 hours", () => {
+  const base = viewRow(), sent = sentOf("fix", base, 1000);
+  const at = (over) => sessionWaits({ ...base, sent, ...over }, 2000);
+  assert.equal(at({ rec: { ...base.rec, headSha: "7a7338766ace" } }), false);
+  assert.equal(at({ rec: { ...base.rec, updated: "2026-12-07T06:40:07Z" } }), false);
+  assert.equal(at({ stage: "MY_PENDING" }), false);
+  assert.equal(at({ tab: "working" }), false);
+  assert.equal(at({ tab: null }), false);
+  assert.equal(sessionWaits({ ...base, sent }, 1000 + 13 * 3600 * 1000), false);
+  assert.equal(at({}), true);
+});
+
+test("feedback after a finished fix round says it's new since your fix (until pr-flow says so itself)", () => {
+  const row = viewRow({ rec: { ...viewRow().rec, fixPlan: { state: "done", items: 3, fix: 1 } }, tab: null });
+  assert.equal(newSinceFix(row), true);
+  assert.equal(nextStep(row).text, "New since your fix · Answer comments from vic · 2 open threads for you");
+  assert.equal(nextStep({ ...row, next_step: { text: "Copilot reviewed your fix · 2 new threads" } }).text, "Copilot reviewed your fix · 2 new threads");
+  assert.equal(newSinceFix({ ...row, rec: { ...row.rec, fixPlan: { state: "going" } } }), false);
+  // pr-flow 0.66.0 (new-since-round) says it itself, or says it isn't new: nothing added either way.
+  assert.equal(newSinceFix({ ...row, rec: { ...row.rec, newSinceRound: null } }), false);
+  assert.equal(nextStep({ ...row, rec: { ...row.rec, newSinceRound: { who: ["copilot-pull-request-reviewer"], threads: 2 } }, next_step: { text: "Copilot reviewed your fix · 2 new threads" } }).text, "Copilot reviewed your fix · 2 new threads");
+});
+
+// ---------- merge as a script (pr-flow 0.65.0, merge-script)
+const { mergeConfirm, verbPlan: planOfVerb, scriptMerge } = await import("../../lib/prflow.js");
+
+test("a ready merge: pr-flow's question with the checklist, pinned to the checked head", () => {
+  const check = { ready: true, head: "abc123", method: "merge", bypass: null, items: [{ ok: true, text: "checks green" }, { ok: null, text: "2 base commits since the last green run" }] };
+  const c = mergeConfirm(check, "Merge r#287 on GitHub with a merge commit?", "old");
+  assert.equal(c.text, "Merge r#287 on GitHub with a merge commit?");
+  assert.deepEqual(c.lines.map((l) => l.text), ["✔ checks green", "! 2 base commits since the last green run"]);
+  assert.equal(c.ready, true); assert.equal(c.head, "abc123");
+});
+
+test("a blocked merge says what blocks (the ✔ lines left out); only bypassable rules: its agent tab", () => {
+  const check = { ready: false, head: "abc", bypass: null, items: [{ ok: true, text: "approved" }, { ok: false, text: "behind main" }] };
+  assert.deepEqual(mergeConfirm(check, "Merge?").lines.map((l) => l.text), ["✘ behind main"]);
+  assert.equal(mergeConfirm(check, "Merge?").ready, false);
+  assert.match(mergeConfirm({ ...check, bypass: "ruleset" }, "Merge?").text, /bypass.*ruleset/);
+  assert.equal(mergeConfirm(null, "Merge?", "h").ready, true, "no checklist: pr-flow's question, and act checks again");
+});
+
+test("merge is a script only where pr-flow's view says so, with its head", () => {
+  const row = { key: "o/r#1", actions: [{ verb: "merge", kind: "script", role: "primary", confirm: "Merge r#1?", head: "abc" }] };
+  const p = planOfVerb(row, "merge");
+  assert.equal(scriptMerge("merge", p), true); assert.equal(p.head, "abc");
+  assert.equal(scriptMerge("merge", planOfVerb({ key: "o/r#1", actions: [{ verb: "merge", kind: "session", role: "primary" }] }, "merge")), false);
+});

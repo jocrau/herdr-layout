@@ -53,6 +53,8 @@ export default class FleetBoard extends View {
     this.tailSize = new TailSize("fleet-board.tail-height");
     // c: the same bead's dependency tree in the tail's place (`bd dep tree --direction=both`, scheduler depsStep).
     this.depsOn = false; this.deps = null;
+    this.events = null; // { id, of, list }: the open bead's fleet events, for its details (scheduler eventsStep)
+    this.tailSession = null; // { id, session }: the tail shows only that step's lines (a click on its row in the details)
     this.openId = null; // the one bead showing its details (they follow j k while open)
     this.showDone = true; // open, so j k reach the done beads too (d folds it)
     this.help = false; // ? shows the keys
@@ -190,7 +192,7 @@ export default class FleetBoard extends View {
     else if (is("/")) { this.showFilter = true; this.focusSoon(this.filterState, cx); }
     else if (is("backspace") && this.filter) { this.filterState.set_value(""); this.filter = ""; this.showFilter = false; }
     else if (is(...HELP_KEYS)) this.help = !this.help;
-    else if (is("w")) { if (this.depsOn) { this.depsOn = false; this.tailOn = true; } else this.tailOn = !this.tailOn; } // in the dependencies' place
+    else if (is("w")) { this.tailSession = null; if (this.depsOn) { this.depsOn = false; this.tailOn = true; } else this.tailOn = !this.tailOn; } // in the dependencies' place
     else if (is("-") && (this.tailOn || this.depsOn)) this.tailSize.step(-1, this.height, cx);
     else if (is("=") && (this.tailOn || this.depsOn)) this.tailSize.step(1, this.height, cx);
     else if (is("b") && b) this.inBeads(b);

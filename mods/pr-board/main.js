@@ -19,9 +19,9 @@ import { theme, settings, nextCommand, props, layout, notify, watchFolder, check
 import { passBehind } from "./lib/behind.js";
 import { runTestKey } from "./lib/testkeys.js";
 import { navMove, navIndex, moveHelp, HELP_KEYS, HELP_ROW } from "./lib/keymap.js";
-import { prState, finishedTabCandidates, prSpace, tabNames, readQueue, lastQueue, queueRows, stateDir, doVerb, verbPlan, jobFor, jobText, jobLabel, jobModel, detailJob, jobActive, jobDetail, findingsText, oldFindingsText, jobShow, jobStop, jobTerminal, jobLog, openPrView, talkTab, prTab, tabName, parseKey, draftReady, storedDraft, capabilities, prflowMachine } from "./lib/prflow.js";
+import { prState, finishedTabCandidates, prSpace, tabNames, readQueue, lastQueue, queueRows, stateDir, doVerb, verbPlan, jobFor, jobText, jobLabel, jobModel, detailJob, jobActive, jobDetail, findingsText, oldFindingsText, jobShow, jobStop, jobTerminal, jobLog, openPrView, talkTab, prTab, tabName, parseKey, draftReady, storedDraft, capabilities, prflowMachine, rememberSent, showPrTab, scriptMerge, mergeCheck, mergeConfirm } from "./lib/prflow.js";
 import { tabDot, alpha, numWidth } from "./lib/prrows.js";
-import { GROUPS, arrange, moveOf, nextStep, people, waitingOn, splitTitle, ago, actionsFor, agentWaits, agentAtWork, planWaits, placeText, saidAlready, readableTimes } from "./model.js";
+import { GROUPS, arrange, moveOf, nextStep, people, waitingOn, splitTitle, ago, actionsFor, agentWaits, agentAtWork, planWaits, sessionWaits, sentOf, placeText, saidAlready, readableTimes } from "./model.js";
 import { tipText } from "./lib/tiptext.js";
 import { closeSide, focusFrame, toTerminal } from "./lib/sidecolumn.js";
 import { boardHeader, boardTop } from "./lib/boardheader.js";
@@ -339,6 +339,12 @@ export default class PrBoard extends View {
     if (!row) return;
     const plan = verbPlan(row, verb, this.q?.data?.verbs), kind = plan.kind;
     if (plan.disabled) { notify({ title: `${plan.label}: not now`, body: plan.disabled, level: "info", timeout: 5000 }); return; }
+    // A session verb whose session already stopped at its question (sessionWaits): its tab, not the verb again,
+    // which would interrupt it or start the round over.
+    if (kind === "agent" && sessionWaits(row) && showPrTab(row.key)) {
+      notify({ title: `${row.short}: ${row.sent.verb} waits for your answer in its tab`, body: "Nothing was sent again.", level: "info", timeout: 5000 });
+      return;
+    }
     // Post or copy with a stored draft (pr-flow's `draft`): the PR view shows that version first, its comments on
     // their lines, and posts or copies it from there; without one, as before.
     if ((verb === "post" || verb === "copy") && !drafted) {
@@ -352,14 +358,28 @@ export default class PrBoard extends View {
       });
       return;
     }
+    // Merge (pr-flow's `merge-script`): its checklist on the live head first, in the question; one yes merges at
+    // that head. Something blocks: the question says what, and its yes is Fix.
+    if (scriptMerge(verb, plan) && this.confirm?.verb !== verb) {
+      this.busy = { key: row.key, text: "Checking…" }; cx.notify();
+      cx.spawn(async (cx) => {
+        const c = mergeConfirm(await mergeCheck(row.key), plan.confirm ?? `Merge ${row.short}?`, plan.head);
+        this.busy = null;
+        this.confirm = { verb, row, ...c, yes: c.ready ? null : c.bypass ? "talk" : "fix" }; // a bypass is on your word, in its tab
+        cx.notify();
+      });
+      return;
+    }
     if (plan.confirm && this.confirm?.verb !== verb) {
       this.confirm = { verb, row, text: plan.confirm };
       cx.notify(); return;
     }
+    const head = this.confirm?.verb === verb ? this.confirm.head ?? plan.head : plan.head;
     this.confirm = null; this.busy = { key: row.key, text: DOING[verb] ?? plan.label }; cx.notify();
     cx.spawn(async (cx) => {
-      const r = await doVerb(verb, row.key, { url: row.url, kind });
+      const r = await doVerb(verb, row.key, { url: row.url, kind, head });
       this.busy = null;
+      if (kind === "agent" && r.ok) rememberSent(row.key, sentOf(verb, row));
       // Done, nothing to follow up: the card closes (a click on the card that comes under the pointer only opens it).
       if (r.ok && NO_FOLLOW_UP.has(verb) && this.openKey === row.key) { this.openKey = null; this.moreOpen = null; }
       notify({ title: r.ok ? r.message : `${verb} ${row.short}: ${r.status ?? "failed"}`, body: r.ok ? "" : r.message, level: r.ok ? "success" : r.status === "needs-human" ? "warning" : "error", timeout: r.ok ? 5000 : 12000 });
@@ -415,7 +435,8 @@ export default class PrBoard extends View {
     }
     if (this.confirm && (k === "enter" || k === "escape")) {
       const c = this.confirm; this.confirm = null;
-      if (k === "enter") { this.confirm = c; this.runVerb(c.verb, c.row, cx); } // runVerb sees it was asked
+      if (k === "enter" && c.yes) this.confirmedYes(c, cx); // a merge that's blocked: Fix (or its tab)
+      else if (k === "enter") { this.confirm = c; this.runVerb(c.verb, c.row, cx); } // runVerb sees it was asked
       cx.stop_propagation(); cx.notify(); return;
     }
     const is = (...names) => names.includes(k), order = this.order, at = order.indexOf(this.sel);
@@ -526,10 +547,16 @@ export default class PrBoard extends View {
       .hover((e) => e.opacity(0.85)).on_click(go).child(label);
     return v_flex().px(10).py(8).gap(6).bg(t.raised).when(numW === null, (e) => e.border_b_1().border_color(t.border)).when(numW !== null, (e) => e.pl(textAt(numW)))
       .child(div().text_size(TYPE.body).text_color(t.foreground).child(c.text))
+      .children((c.lines ?? []).map((l) => div().text_size(TYPE.meta).text_color(l.ok === false ? t.ansi1 : l.ok === null ? t.ansi3 : t.muted).child(l.text)))
       .child(h_flex().gap(6)
-        .child(btn("pr-confirm-yes", `${c.verb[0].toUpperCase()}${c.verb.slice(1)} ⏎`, true, (_e, cx) => this.runVerb(c.verb, c.row, cx)))
+        .child(c.yes
+          ? btn("pr-confirm-yes", `${c.yes === "talk" ? "Agent tab" : "Fix"} ⏎`, true, (_e, cx) => { this.confirm = null; this.confirmedYes(c, cx); })
+          : btn("pr-confirm-yes", `${c.verb[0].toUpperCase()}${c.verb.slice(1)} ⏎`, true, (_e, cx) => this.runVerb(c.verb, c.row, cx)))
         .child(btn("pr-confirm-no", "Cancel esc", false, (_e, cx) => { this.confirm = null; cx.notify(); })));
   }
+
+  // The yes of a merge that can't merge now: Fix, or (only rules you can bypass block) its agent tab.
+  confirmedYes(c, cx) { if (c.yes === "talk") this.talk(c.row, cx); else this.runVerb(c.yes, c.row, cx); }
 
   // The PR's own facts the row doesn't show (under its context line while open): the branch, GitHub's verdict
   // when it says something, open threads, conflicts, each unless the card says it already.

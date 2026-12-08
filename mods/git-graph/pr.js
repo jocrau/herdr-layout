@@ -645,7 +645,7 @@ export const PrMethods = {
     }
     pr.confirm = null;
     cx.spawn(async (cx) => {
-      const res = await doVerb(verb, pr.key, { url: r?.url, kind });
+      const res = await doVerb(verb, pr.key, { url: r?.url, kind, head: plan.head }); // a merge: pr-flow checks again at that head
       notify({ title: res.ok ? res.message : `${verb} ${tabName(pr.key)}: ${res.status ?? "failed"}`, body: res.ok ? "" : res.message, level: res.ok ? "success" : "error", timeout: res.ok ? 5000 : 12000 });
       if (kind !== "agent" && verb !== "open") await readQueue();
       cx.notify();
