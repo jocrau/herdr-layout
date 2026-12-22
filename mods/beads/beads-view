@@ -3,7 +3,8 @@
 
 Shows the current repo's beads as bd's own tree (open beads by default); Enter
 (or a double-click) shows or hides a detail pane for the selected bead. A click
-selects a bead, a click on the selected one focuses it. Keys (arrows and digits
+selects a bead, a click on the selected one focuses it, a right-click opens a menu for it (copy its ID,
+title or both; details, edit, labels, close). Keys (arrows and digits
 while the filter is empty): Right focuses a bead (its subtree becomes the
 view), or on a bead without children shows its details; Left moves to the
 parent, and on a top row of a focused view goes back up,
@@ -42,7 +43,7 @@ Optional settings in ~/.config/beads-view/config.json (all keys optional):
 Focus, folds and the open/all choice are remembered per repo in
 ~/.local/state/beads-view/; bd's output is cached in ~/.cache/beads-view/ so
 keys respond without waiting for bd (safe to delete). Subcommands (render, header, toggle, level, focus,
-up, all, filter, unfilter, show, labels, edit, close, sync, watch) are called by fzf's key bindings; run without
+up, all, filter, unfilter, show, labels, edit, close, sync, watch, menu, menu-pick) are called by fzf's key bindings; run without
 arguments to start the view; `beads-view --select ID` starts it on that bead with its details open (unfolding,
 leaving a focus or showing closed beads as needed). Needs python3, bd and fzf (0.60 or later).
 """
@@ -112,6 +113,7 @@ CACHE_DIR = os.path.join(
     os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")), "beads-view", REPO_KEY)
 CLICK_FILE = os.path.join(CACHE_DIR, "click")  # the last click's token, see view()
 CLICK_WAIT = 0.6  # fzf takes two clicks within 500 ms as a double-click
+MENU_FILE = os.path.join(CACHE_DIR, "menu")  # the right-click menu's pick, as fzf actions (see bead_menu)
 DETAIL_DIR = os.path.join(CACHE_DIR, "details-2")  # -2: panes wrapped to the width (older ones were not)
 CONFIG_FILE = os.path.join(
     os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "beads-view", "config.json")
@@ -224,6 +226,27 @@ def list_args(state):
     return args
 
 
+def subtree(text, bead_id):
+    """The lines of `bd list`'s tree `text` for `bead_id` and everything under it, drawn as
+    `bd list --parent` draws them (the bead at the top, its depth's indent taken off; nothing
+    when it has no children in the tree, as bd); None when the bead isn't in the tree (a
+    closed bead in the open view, whose open children bd lists elsewhere)."""
+    lines, depth = [], None
+    for line in text.splitlines():
+        m = BEAD.match(ANSI.sub("", line))
+        if depth is None:
+            if m and m.group("id") == bead_id:
+                depth = len(m.group("prefix")) // 4
+                lines.append(line[len(m.group("prefix")):])
+            continue
+        if not m or len(m.group("prefix")) // 4 <= depth:
+            break
+        lines.append(line[4 * depth:])
+    if depth is None:
+        return None
+    return "\n".join(lines) + "\n" if len(lines) > 1 else ""
+
+
 def fetch(state, fresh=False):
     """bd's tree text and JSON for the current view: from the cache unless
     `fresh` or not cached yet (the watcher refreshes it every few seconds)."""
@@ -238,15 +261,22 @@ def fetch(state, fresh=False):
             pass
     # The JSON without --parent: with it, bd lists only the direct children,
     # while the tree shows the whole subtree.
-    json_args = list_args(dict(state, stack=[])) + ["--json"]
+    top_args = list_args(dict(state, stack=[]))
+    json_args = top_args + ["--json"]
     out = {}
 
     def call(key, call_args):
         try:
             out[key] = bd_checked(*call_args)
+            # A focus: its subtree cut from the whole tree. bd's own --parent tree takes seconds in a big
+            # repo (3 s for an epic of ~900 beads, against 0.1 s for the whole tree), so only when the
+            # bead isn't in the whole tree.
+            if key == "text" and state["stack"]:
+                cut = subtree(out[key], state["stack"][-1])
+                out[key] = cut if cut is not None else bd_checked(*args)
         except Exception as e:  # noqa: BLE001 - a failed or timed-out bd, whatever the cause
             out["error"] = str(e)
-    calls = [threading.Thread(target=call, args=("text", args)),
+    calls = [threading.Thread(target=call, args=("text", top_args if state["stack"] else args)),
              threading.Thread(target=call, args=("json", json_args))]
     for c in calls:
         c.start()
@@ -1767,6 +1797,8 @@ Navigate (the filter hidden)
   ctrl-e                    edit the bead
   ctrl-l                    labels: ⏎ space tick, esc applies, ctrl-c cancels
   ⌫ ⌦  (delete)             close the bead, after a y/n
+  right-click               a menu for the bead: copy its ID or title, details, edit, labels, close
+                              (shift+right-click: Herdr's own menu)
   ctrl-a                    open beads only / all beads
   s                         sync with the Dolt remote (bd sync: pull, conflict check, push)
   ? q esc                   this help / quit / quit
@@ -1822,12 +1854,186 @@ def click(bead_id, token):
                 return
     except OSError:
         return
-    reload = f"transform-header({RUN} header)+reload({RUN} render)"
-    action = f"execute-silent({RUN} focus {bead_id})+{reload}+first"
+    action = bead_actions(bead_id)["focus"]
     try:
         urllib.request.urlopen(urllib.request.Request(
             f"http://127.0.0.1:{os.environ['FZF_PORT']}", data=action.encode(), method="POST"), timeout=2)
     except Exception:
+        pass
+
+
+def bead_actions(bead_id):
+    """The view's actions on one bead, as fzf actions (`{1}` in the key bindings, a literal ID from the menu)."""
+    reload = f"transform-header({RUN} header)+reload({RUN} render)"
+    return {
+        "focus": f"execute-silent({RUN} focus {bead_id})+{reload}+first",
+        # Edit in the detail pane: shown first (Ctrl-E with it hidden), so fzf passes its place to the editor.
+        "edit": f"show-preview+execute({RUN} edit {bead_id})+reload({RUN} render)",
+        "labels": f"execute({RUN} labels {bead_id})+reload({RUN} render)",
+        "close": f"execute({RUN} close {bead_id})+reload({RUN} render)",
+    }
+
+
+def copy_text(text):
+    """Onto the clipboard of the machine the view runs on; False when it has none (a box without a desktop)."""
+    for cmd in (["pbcopy"], ["wl-copy"], ["xclip", "-selection", "clipboard"], ["xsel", "--clipboard", "--input"]):
+        if shutil.which(cmd[0]):
+            try:
+                return subprocess.run(cmd, input=text, text=True, timeout=5).returncode == 0
+            except Exception:
+                continue
+    return False
+
+
+def screen_row(text, guess):
+    """The screen row (0-based) showing a row's `text`: found on the screen as `hc read` gives it (the
+    one nearest to `guess` if several match), else `guess` (right when the list isn't scrolled)."""
+    key = " ".join(ANSI.sub("", text).split())[:40]
+    hc, terminal = shutil.which("hc"), os.environ.get("HC_TERMINAL_ID")
+    if not (key and hc and terminal):
+        return guess
+    try:
+        out = subprocess.run([hc, "read", terminal, "--json"], capture_output=True, text=True, timeout=2)
+        lines = json.loads(out.stdout)["text"].split("\n")
+    except Exception:
+        return guess
+    rows = [i for i, line in enumerate(lines) if key in " ".join(line.split())]
+    return min(rows, key=lambda i: abs(i - guess)) if rows else guess
+
+
+def menu_items(bead_id, kids, issue, details_shown):
+    """(label, key hint, what it does) per entry, None for a separator. What it does: ("copy", text)
+    or ("fzf", actions). The hints are the view's own keys for the same thing."""
+    title = " ".join((issue.get("title") or "").split())
+    act = bead_actions(bead_id)
+    items = [("Copy ID", "", ("copy", bead_id))]
+    if title:
+        items += [("Copy title", "", ("copy", title)),
+                  ("Copy ID and title", "", ("copy", f"{bead_id} {title}"))]
+    items.append(None)
+    items.append(("Hide details" if details_shown else "Show details", "⏎", ("fzf", "toggle-preview")))
+    if kids in ("1", "2"):
+        items.append(("Show only its subtree", "", ("fzf", act["focus"])))
+    items += [("Edit…", "⌃E", ("fzf", act["edit"])),
+              ("Labels…", "⌃L", ("fzf", act["labels"]))]
+    if issue.get("status") != "closed":
+        items.append(("Close…", "⌫", ("fzf", act["close"])))
+    return items
+
+
+class Menu:
+    """A box of entries drawn over fzf's frame at `(row, col)` (below the row, or above it when there's no
+    room). ↑↓ j k or the pointer choose, ⏎ space or a click pick, Esc q or a click outside close."""
+
+    def __init__(self, term, items, row, col):
+        self.term, self.items = term, items
+        self.choices = [i for i, item in enumerate(items) if item]
+        self.at = self.choices[0]
+        lines, columns = term.size()
+        labels = [cols(item[0]) + (cols(item[1]) + 3 if item[1] else 0) for item in items if item]
+        self.width = min(max(labels) + 4, columns)
+        self.height = len(items) + 2
+        top = row + 1 if row + 1 + self.height <= lines else row - self.height
+        self.top = max(0, min(top, lines - self.height))
+        self.left = max(0, min(col, columns - self.width))
+
+    def draw(self):
+        w, out = self.width, ["\x1b[?25l"]
+        out.append(f"\x1b[{self.top + 1};{self.left + 1}H{DIM}╭{'─' * (w - 2)}╮{RESET}")
+        for i, item in enumerate(self.items):
+            out.append(f"\x1b[{self.top + 2 + i};{self.left + 1}H")
+            if item is None:
+                out.append(f"{DIM}├{'─' * (w - 2)}┤{RESET}")
+                continue
+            label, hint = item[0], item[1]
+            gap = w - 4 - cols(label) - cols(hint)
+            body = f" {label}{' ' * gap}{DIM}{hint}{RESET} " if hint else f" {label}{' ' * (gap)} "
+            if i == self.at:
+                body = f"\x1b[7m {label}{' ' * gap}{hint} {RESET}"
+            out.append(f"{DIM}│{RESET}{body}{DIM}│{RESET}")
+        out.append(f"\x1b[{self.top + self.height};{self.left + 1}H{DIM}╰{'─' * (w - 2)}╯{RESET}")
+        self.term.write("".join(out))
+
+    def entry_at(self, x, y):
+        i = y - self.top - 1
+        if self.left < x < self.left + self.width - 1 and 0 <= i < len(self.items) and self.items[i]:
+            return i
+        return None
+
+    def run(self):
+        """The picked entry's index, or None."""
+        self.draw()
+        while True:
+            key = self.term.key()
+            if isinstance(key, tuple) and key[0] == "mouse":
+                button, x, y, pressed = key[1:]
+                if button >= 64:  # the wheel
+                    continue
+                hit = self.entry_at(x, y)
+                if button & 32:  # a move (with a button held or not): the entry under the pointer
+                    if hit is not None and hit != self.at:
+                        self.at = hit
+                        self.draw()
+                    continue
+                if not pressed:  # a release (the right-click's own, among others)
+                    continue
+                return hit  # a press: on an entry picks it, elsewhere closes
+            if key in ("esc", "q", "\x03"):
+                return None
+            if key in ("\r", "\n", " "):
+                return self.at
+            step = {"down": 1, "j": 1, "\x0e": 1, "\t": 1, "up": -1, "k": -1, "\x10": -1, "btab": -1}.get(key)
+            if step:
+                pos = self.choices.index(self.at)
+                self.at = self.choices[(pos + step) % len(self.choices)]
+                self.draw()
+
+
+def bead_menu(bead_id, kids, state):
+    """Right-click on a bead (fzf has moved the cursor to it): a menu over the tree, beside the bead. A copy
+    happens here (said on the bottom row for a moment); the view's own actions are left in MENU_FILE as fzf
+    actions, for the binding's transform to run after (`menu-pick`)."""
+    try:
+        os.remove(MENU_FILE)
+    except OSError:
+        pass
+    issue = {i["id"]: i for i in fetch(state)[1]}.get(bead_id, {})
+    details_shown = os.environ.get("FZF_PREVIEW_COLUMNS", "").isdigit()
+    items = menu_items(bead_id, kids, issue, details_shown)
+    item = os.environ.get("FZF_CURRENT_ITEM", "")
+    text = item.split("\t", 4)[4] if item.count("\t") >= 4 else ""
+    # The list's first row is the screen's second (the header's above it; with the filter showing, its
+    # prompt too): right while the list isn't scrolled, which screen_row corrects from the screen.
+    guess = int(os.environ.get("FZF_POS", "1")) + (1 if os.environ.get("FZF_INPUT_STATE") == "hidden" else 2) - 1
+    row = screen_row(text, guess)
+    col = len(text) - len(text.lstrip(" ")) + 2  # under the bead's status symbol
+    term = Term(over_fzf=True)
+    term.start()
+    term.write("\x1b[?1003h")  # every move, so the entry under the pointer lights up
+    try:
+        picked = Menu(term, items, row, col).run()
+        if picked is None:
+            return
+        kind, what = items[picked][2]
+        if kind == "fzf":
+            write(MENU_FILE, what)
+            return
+        lines, columns = term.size()
+        said = f"{DIM}Copied {RESET}{safe(what)}" if copy_text(what) else f"\x1b[31mNo clipboard here{RESET}{DIM} (no pbcopy, wl-copy or xclip on this machine)"
+        term.write(f"\x1b[?25l\x1b[{lines};1H\x1b[2K" + clip(said, columns))
+        time.sleep(0.8)
+    finally:
+        term.write("\x1b[?1003l")
+        term.stop()
+
+
+def menu_pick():
+    """The menu's pick, for fzf's transform: printed once, then gone."""
+    try:
+        with open(MENU_FILE, encoding="utf-8") as f:
+            print(f.read())
+        os.remove(MENU_FILE)
+    except OSError:
         pass
 
 
@@ -1848,10 +2054,8 @@ def goto(pos):
 def view(select=None):
     # The header changes before the (asynchronous) reload; after it, fzf drops it.
     reload = f"transform-header({RUN} header)+reload({RUN} render)"
-    # Edit in the detail pane: shown first (Ctrl-E with it hidden), so fzf
-    # passes its place to the editor.
-    edit = f"show-preview+execute({RUN} edit {{1}})+reload({RUN} render)"
-    close = f"execute({RUN} close {{1}})+reload({RUN} render)"
+    act = bead_actions("{1}")
+    edit, close, focus = act["edit"], act["close"], act["focus"]
     click = shlex.quote(CLICK_FILE)
     os.makedirs(CACHE_DIR, exist_ok=True)
     args = [
@@ -1884,13 +2088,16 @@ def view(select=None):
         f"--bind=left-click:execute-silent([ {{4}} = 0 ] || {{ printf %s $$ > {click}; {RUN} click {{1}} $$ >/dev/null 2>&1 & }})",
         f"--bind=focus:execute-silent(: > {click})",
         f"--bind=double-click:execute-silent(: > {click})+toggle-preview",  # like ⏎
+        # A right-click (Herdr passes it on, see mods/beads/main.js; Shift+right-click is still Herdr's menu)
+        # moves the cursor to the bead and opens a menu for it: copy its ID or title, or one of the view's actions.
+        f"--bind=right-click:execute({RUN} menu {{1}} {{4}})+transform({RUN} menu-pick)",
         # Delete (⌫, the Mac's Delete key, or ⌦) closes the bead after a y/n, while the filter is
         # hidden; with it showing, the keys edit it, and ⌫ on an empty filter goes up, as before.
         f'--bind=bspace:transform:if [ "$FZF_INPUT_STATE" = hidden ]; then echo "{close}"; '
         f'elif [ -z {{q}} ]; then echo "execute-silent({RUN} up)+{reload}"; else echo backward-delete-char; fi',
         f'--bind=del:transform:[ "$FZF_INPUT_STATE" = hidden ] && echo "{close}" || echo delete-char',
         f"--bind=ctrl-a:execute-silent({RUN} all)+{reload}",
-        f"--bind=ctrl-l:execute({RUN} labels {{1}})+reload({RUN} render)",
+        f"--bind=ctrl-l:{act['labels']}",
         f"--bind=ctrl-e:{edit}",
         # Esc: hide the filter (clearing it), else quit.
         '--bind=esc:transform:[ "$FZF_INPUT_STATE" = hidden ] && echo abort || echo "clear-query+hide-input"',
@@ -1917,7 +2124,7 @@ def view(select=None):
     # A folded bead ({4} = 2) unfolds first, as → opens a closed folder in the file viewer.
     right = (f'elif [ {{4}} = 2 ]; then echo "execute-silent({RUN} toggle {{1}})+reload({RUN} render)"; '
              f'elif [ -n "$FZF_PREVIEW_COLUMNS" ]; then echo "{edit}"; '
-             f'elif [ {{4}} = 1 ]; then echo "execute-silent({RUN} focus {{1}})+{reload}+first"; '
+             f'elif [ {{4}} = 1 ]; then echo "{focus}"; '
              f'else echo show-preview; fi')
     # An open bead ({4} = 1) folds first, as ← closes an open folder in the file viewer.
     left = (f'elif [ {{4}} = 1 ]; then echo "execute-silent({RUN} toggle {{1}})+reload({RUN} render)"; '
@@ -1999,6 +2206,11 @@ def main(argv):
             {"labels": edit_labels, "edit": edit, "close": close_bead}[cmd](rest[0], state)
     elif cmd == "sync":
         sync_beads(state)
+    elif cmd == "menu":
+        if rest and rest[0]:  # empty on the placeholder row
+            bead_menu(rest[0], rest[1] if len(rest) > 1 else "0", state)
+    elif cmd == "menu-pick":
+        menu_pick()
     elif cmd == "click" and len(rest) == 2 and rest[0]:
         click(rest[0], rest[1])
     elif cmd == "watch":

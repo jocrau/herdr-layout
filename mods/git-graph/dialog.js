@@ -8,6 +8,7 @@ import { dialogFor, initialValues, validate, createdWorktree } from "./git.js";
 import { perform, goToWorktree } from "./act.js";
 import { icon } from "./menu.js";
 import { TYPE } from "./lib/type.js";
+import { answerConfirm } from "./lib/confirm.js";
 
 export class Dialog {
   init(cx) {
@@ -40,6 +41,8 @@ export class Dialog {
   confirm(cx) {
     if (this.busy) return;
     const { action, ctx, overlay } = props();
+    // A question from another part (lib/confirm.js): the yes is its answer; the part that asked runs the action.
+    if (action.type === "confirm") { answerConfirm(action.id); closeOverlay(overlay); return; }
     const problem = validate(action, this.values, ctx);
     if (problem) { this.error = problem; cx.notify(); return; }
     this.busy = true; this.error = null;
@@ -133,6 +136,9 @@ export class Dialog {
       // and the error and the buttons below stay in view.
       .child(v_flex().id("gd-body").flex_1().min_h(0).overflow_y_scrollbar()
       .when(Boolean(s.detail), (el) => el.child(v_flex().pt(8).text_color(t.muted).children(s.detail.split("\n").map((line) => div().child(line)))))
+      // A question's checks (lib/confirm.js): passed quiet, failed red, unknown yellow.
+      .when(Boolean(s.lines?.length), (el) => el.child(v_flex().pt(8).gap(2).text_size(TYPE.meta).children(s.lines.map((l) => div()
+        .text_color(l.ok === false ? t.ansi1 : l.ok === null ? t.ansi3 ?? t.muted : t.dim).child(l.text)))))
       .children(this.inputs.map(({ field, state }, i) => v_flex()
         .child(label(field.label))
         .child(Input.new(state).h(36).px(10).rounded(9).border_1().border_color(this.focusedInput === i ? t.accent : t.input).bg(t.background).text_size(TYPE.body).text_color(t.foreground))))

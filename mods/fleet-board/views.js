@@ -228,8 +228,10 @@ export const ViewsMethods = {
       if (rest) rows.push(row("·", t.dim, `${n(rest, "open follow-up", "open follow-ups")}${known ? " (decided; listed in the PR to main)" : ""}`, t.muted));
     }
     const pr = st?.pr;
+    // Its URL when the fleet gives one, else its number through gh where the fleet lives (it knows the repository).
+    const openMainPr = pr && (pr.url ? (cx) => cx.open_url(pr.url) : pr.number ? () => this.openPr(pr.number) : null);
     if (pr) rows.push(row("↗", t.accent, `PR to main: ${pr.label}`, t.foreground,
-      pr.url ? btn("epic-pr", "open", pr.url, (cx) => cx.open_url(pr.url)) : null));
+      openMainPr ? btn("epic-pr", "open", pr.url ?? `gh pr view ${pr.number} --web`, openMainPr) : null));
     // No PR to main: agent-fleet opens it once every epic bead is done (follow-ups don't hold it); propose opens it now.
     else if (st || br?.unproposed) rows.push(row("→", t.dim, st && st.closed < st.total
       ? `PR to main opens once the epic's beads are done`

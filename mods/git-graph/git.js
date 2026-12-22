@@ -447,6 +447,9 @@ export function removeDialog(a, ctx) {
 export function dialogFor(action, ctx) {
   const cur = currentName(ctx), a = action;
   switch (a.type) {
+    // A question from any mod (lib/confirm.js): its yes answers it, the asking mod runs what it asked about.
+    // (The same shape as lib/confirm.js's confirmSpec: git.js stays free of Herdr's modules, for the tests.)
+    case "confirm": return { title: a.title ?? "Are you sure?", detail: a.text ?? "", lines: (a.lines ?? []).filter((l) => l?.text), confirm: a.yes ?? "OK", danger: Boolean(a.danger) };
     case "checkout": return { title: "Checkout branch", detail: `Check out ${a.name}.`, choice: whereChoice("here"), confirm: "Checkout" };
     case "checkoutRemote": return { title: "Checkout remote branch", detail: `Create a local branch that tracks ${a.name}, and check it out.`,
       inputs: [{ id: "name", label: "Local branch name", value: a.branch }], choice: whereChoice("here"), confirm: "Checkout" };
@@ -807,4 +810,29 @@ export function diffRows(text) {
     if (kind === " ") { old++; return { kind, number: next++, text: line.slice(1) || " " }; }
     return { kind: "", text: line };
   });
+}
+
+// Diff rows with the lines from..to of the new side all shown: those the diff leaves out are taken from the file
+// (`lines`, as it is at the new side) and put in as unchanged lines, each run under a header saying so, where they
+// belong (before the next shown line, its hunk header and the lines removed just before it). Only when some of the
+// range is shown already: a range wholly outside the diff stays out. Rows are returned unchanged otherwise.
+export function withRange(rows, from, to, lines) {
+  if (!lines || !(to > from)) return rows;
+  const shown = new Set(rows.filter((r) => r.kind !== "-" && r.kind !== "F" && r.number).map((r) => r.number));
+  const missing = [];
+  for (let n = from; n <= Math.min(to, lines.length); n++) if (!shown.has(n)) missing.push(n);
+  if (!missing.length || missing.length === to - from + 1) return rows;
+  const runs = [];
+  for (const n of missing) { const last = runs[runs.length - 1]; if (last && last[1] === n - 1) last[1] = n; else runs.push([n, n]); }
+  const out = [...rows];
+  for (const [a, b] of runs.reverse()) {
+    let k = out.findIndex((r) => r.kind !== "-" && r.kind !== "F" && r.number > b);
+    if (k < 0) k = out.length;
+    while (k > 0 && out[k - 1].kind === "-") k--;
+    if (k > 0 && out[k - 1].kind === "@") k--;
+    const add = [{ kind: "@", text: `⋯ line${a === b ? ` ${a}` : `s ${a}–${b}`}, not changed: shown for the note on them` }];
+    for (let n = a; n <= b; n++) add.push({ kind: " ", number: n, text: lines[n - 1] || " " });
+    out.splice(k, 0, ...add);
+  }
+  return out;
 }

@@ -102,11 +102,11 @@ test("with facts and --no-save, the board reads the queue quietly and takes each
     headRef: "login-form", baseRef: "main", headSha: "abc123", ci: "FAILURE", decision: "CHANGES_REQUESTED", draft: false, conflicts: true,
     threads: { unresolved: 2, awaitingReviewer: 1, awaitingAuthor: 1 }, reviewedSha: "def456", open: { high: 1, low: 2 }, old: {}, findingsSha: null, reasons: ["new commits"],
     author: "vic", requested: ["ann", "qa"], reviewers: [{ who: "bob", state: "APPROVED" }], lastPush: "2026-11-16T09:00:00Z",
-    updated: "2026-11-16T10:00:00Z", rounds: 2, about: "Adds a login form.", files: 7, fixPlan: null, autoHandback: null, atlantis: null,
+    updated: "2026-11-16T10:00:00Z", rounds: 2, about: "Adds a login form.", files: 7, fixPlan: null, autoHandback: null, atlantis: null, roundEnd: null,
   });
   assert.deepEqual(recordOf({ draft: null, threads: null }), {
     headRef: null, baseRef: null, headSha: null, ci: null, decision: null, draft: false, conflicts: false, threads: null, reviewedSha: null,
-    open: {}, old: {}, findingsSha: null, reasons: [], author: null, requested: [], reviewers: [], lastPush: null, updated: null, rounds: 0, about: null, files: null, fixPlan: null, autoHandback: null, atlantis: null,
+    open: {}, old: {}, findingsSha: null, reasons: [], author: null, requested: [], reviewers: [], lastPush: null, updated: null, rounds: 0, about: null, files: null, fixPlan: null, autoHandback: null, atlantis: null, roundEnd: null,
   }, "nulls where pr-flow doesn't know");
   assert.deepEqual(recordOf({ fix_plan: { state: "waiting", items: 5, fix: 2 } }).fixPlan, { state: "waiting", items: 5, fix: 2 }, "the plan's counts (pr-flow 0.45.0)");
   const h = { at: "2026-12-04T12:00:00Z", side: "author", to: "octocat", outcome: "done", reason: "round settled", error: null };
@@ -141,6 +141,10 @@ test("a new PR tab starts from pr-flow's prompt when there is one, else from the
     { name: "PR #7", space: "s1", folder: "/c/api", argv: ["claude", prompt], focus: true });
   assert.deepEqual(newTab("acme/api#7", { space: null, folder: null, text: "/pr-flow:inbox fix api#7", start: null }),
     { name: "PR #7", argv: ["claude"], task: "/pr-flow:inbox fix api#7", focus: true });
+  // pr-flow with `round-end`: the tab's Claude runs with PR_FLOW_HOST=pr-board (tab.new takes no environment).
+  assert.deepEqual(newTab("acme/api#7", { folder: "/c/api", start: prompt, host: true }).argv, ["env", "PR_FLOW_HOST=pr-board", "claude", prompt]);
+  assert.deepEqual(newTab("acme/api#7", { text: "/pr-flow:inbox fix api#7", host: true }),
+    { name: "PR #7", argv: ["env", "PR_FLOW_HOST=pr-board", "claude"], task: "/pr-flow:inbox fix api#7", focus: true });
 });
 
 test("a PR tab opens in the PR space; with pr-flow on another machine and no PR space there, in a new one there", async () => {
@@ -240,7 +244,7 @@ test("an approved PR's Atlantis step drops the plan's URL: the card links it", (
 });
 
 // ---------- a session verb's question (herdr-010)
-import { sessionWaits, sentOf, newSinceFix } from "../../mods/pr-board/model.js";
+import { sessionWaits, sentOf, newSinceFix, roundEndOf, agentWaits, decisionOf, jobRoundEnd } from "../../mods/pr-board/model.js";
 
 const viewRow = (over = {}) => ({
   key: "o/r#30", short: "r#30", role: "author", stage: "MY_FEEDBACK", tab: "idle",
@@ -275,6 +279,84 @@ test("the session's question is over once the PR moved on: a push, new comments,
   assert.equal(at({ tab: null }), false);
   assert.equal(sessionWaits({ ...base, sent }, 1000 + 13 * 3600 * 1000), false);
   assert.equal(at({}), true);
+});
+
+// pr-flow 0.68.0 (capability `round-end`): every round on a PR records how it ended.
+const endRow = (end, over = {}) => {
+  const base = viewRow({ stage: "MY_PENDING", move: { group: "waiting", label: "Waiting for review", order: 8 }, next_step: { text: "Waiting for vic's review", problem: false },
+    actions: [{ verb: "ping", role: "primary", kind: "script" }, { verb: "ready", role: "alternative", kind: "session" }, { verb: "later", role: "housekeeping", kind: "script" }], ...over });
+  const sent = { ...sentOf("fix", viewRow(), Date.now() - 60000), head: "0ld0ld0ld0ld" };
+  return { ...base, sent, rec: { ...base.rec, roundEnd: end && { at: new Date().toISOString(), sha: base.rec.headSha.slice(0, 12), run: "session-3fa9c1", host: "pr-board", status: "done", next: null, questions: [], reason: null, summary: null, ...end } } };
+};
+
+test("a round that ended done: the card shows its summary and next verb, and the verb leads", () => {
+  const row = endRow({ next: "ready", summary: "fixed both self-check findings in 326c1b7" });
+  assert.equal(sessionWaits(row), false);
+  assert.equal(agentWaits(row), false);
+  assert.deepEqual(nextStep(row), { text: "fixed both self-check findings in 326c1b7 · next: ready 30", problem: false });
+  assert.deepEqual(actionsFor(row), { main: "ready", also: ["ping"], keep: ["later"] });
+  // Even where pr-flow's stage still says its agent is at it, the round is over.
+  assert.equal(agentWaits(endRow({ next: "ready" }, { stage: "MY_BUSY" })), false);
+});
+
+test("a round that ended at a decision: it waits for your answer in its tab, with the question and its options", () => {
+  const row = endRow({ status: "decision", questions: [{ text: "Mark it ready?", options: ["keep draft", "ready"], default: "ready" }] });
+  assert.equal(sessionWaits(row), true);
+  assert.equal(nextStep(row).text, "Fix asks: Mark it ready?");
+  // Its options are the open card's choices, the default first.
+  assert.deepEqual(decisionOf(row), { text: "Mark it ready?", options: ["ready", "keep draft"], default: "ready" });
+  assert.equal(actionsFor(row).main, null);
+  // A question without options: answered in the tab.
+  const free = endRow({ status: "decision", questions: [{ text: "Which base branch?", options: [], default: null }] });
+  assert.equal(nextStep(free).text, "Fix asks: Which base branch? (answer in its tab)");
+  assert.deepEqual(decisionOf(free).options, []);
+  // Not waiting (the tab works again): no choices.
+  assert.equal(decisionOf({ ...row, tab: "working" }), null);
+});
+
+test("a job's round that ended blocked or failed: why, as a problem, unless pr-flow's next step says it", () => {
+  const job = (end, over = {}) => {
+    const row = endRow({ run: "job-20261210-101500-autofix-30-a1b2", ...end }, over);
+    return { ...row, sent: undefined };
+  };
+  const stopped = job({ status: "blocked", reason: "a human comment needs you" });
+  assert.deepEqual(jobRoundEnd(stopped), { verb: "autofix", status: "blocked", reason: "a human comment needs you" });
+  assert.deepEqual(nextStep(stopped), { text: "Auto fix stopped: a human comment needs you", problem: true });
+  assert.deepEqual(nextStep(job({ status: "failed", reason: "the runner died", run: "job-20261210-101500-review-30-a1b2" })), { text: "Review failed: the runner died", problem: true });
+  // pr-flow's next step says it already; a done job; a job at it again; another head: nothing added.
+  assert.equal(nextStep(job({ status: "blocked", reason: "a human comment needs you" }, { next_step: { text: "auto fix stopped: a human comment needs you", problem: true } })).text, "auto fix stopped: a human comment needs you");
+  assert.equal(jobRoundEnd(job({ status: "done", next: "ready" })), null);
+  assert.equal(jobRoundEnd({ ...stopped, job: "job-20261210-110000-review-30-c3d4" }), null);
+  assert.equal(jobRoundEnd(job({ status: "blocked", reason: "x", sha: "7a7338766ace" })), null);
+  // A job's round end is not taken for the session the board sent a verb to.
+  assert.equal(roundEndOf({ ...stopped, sent: endRow({}).sent }), null);
+});
+
+test("a round that ended blocked or failed: why, as a problem on your own PR; nothing waits", () => {
+  const blocked = endRow({ status: "blocked", reason: "push rejected: the branch moved" });
+  assert.equal(sessionWaits(blocked), false);
+  assert.deepEqual(nextStep(blocked), { text: "Fix is blocked: push rejected: the branch moved", problem: true });
+  assert.equal(actionsFor(blocked).main, "ping");
+  assert.deepEqual(nextStep(endRow({ status: "failed", reason: "the runner died" })), { text: "Fix failed: the runner died", problem: true });
+});
+
+test("a stale round end (another head, or from before the verb was sent) changes nothing", () => {
+  const moved = endRow({ next: "ready", sha: "7a7338766ace" });
+  assert.equal(roundEndOf(moved), null);
+  assert.equal(nextStep(moved).text, "Waiting for vic's review");
+  const older = endRow({ next: "ready" });
+  older.rec.roundEnd.at = new Date(Date.now() - 3600000).toISOString();
+  assert.equal(roundEndOf(older), null);
+  assert.equal(actionsFor(older).main, "ping");
+});
+
+test("an older pr-flow (no facts.round_end): the session waits as before", () => {
+  const base = viewRow({ stage: "MY_MERGE", move: { group: "you", label: "Merge", order: 6 }, actions: [{ verb: "merge", role: "primary", kind: "session" }] });
+  const row = { ...base, sent: sentOf("merge", base) };
+  assert.equal(recordOf({ head_sha: "abc" }).roundEnd, null);
+  assert.equal(recordOf({ head_sha: "abc", handoff: { next: "ready" } }).roundEnd, null, "the draft handoff field is not read");
+  assert.equal(roundEndOf(row), null);
+  assert.equal(nextStep(row).text, "Merge waits for your answer in its tab");
 });
 
 test("feedback after a finished fix round says it's new since your fix (until pr-flow says so itself)", () => {

@@ -289,7 +289,7 @@ export class Graph {
   testRefuses(k) {
     if (["f", "shift-f", "shift-p", "shift-c", "shift-b", "space", "o", "d", "t", "y", "cmd-enter"].includes(k)) return "it changes the repository, reaches GitHub or leaves the view";
     const pr = this.pr && !this.pr.lite;
-    if (pr && (k === "shift-r" || ["w", "a", "u", "s"].includes(k) || (k === "enter" && this.pr.confirm))) return "in the PR view it posts, resolves or answers";
+    if (pr && (k === "shift-r" || k.startsWith("alt-") || ["w", "a", "u", "s"].includes(k))) return "in the PR view it posts, resolves or answers";
     return null;
   }
 

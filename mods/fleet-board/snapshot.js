@@ -133,13 +133,17 @@ export function followupCounts(st) {
 // The status to show: the current one from `fleet status --json`, else the last wave's epic.status event.
 export const currentStatus = (snap, phase) => snap?.epic?.status ?? phase?.status ?? null;
 
-// The PR to main as { url, label }: a URL, a number, or an object with url/number (null when none).
+// The PR to main as { url, number, label }: a URL, a number, or an object with url/number (null when none).
+// A bare number has no URL: the board opens it with gh where the fleet lives (openPr).
 function prOf(pr) {
   if (!pr) return null;
-  if (typeof pr === "string") return { url: /^https?:/.test(pr) ? pr : null, label: pr.replace(/^https?:\/\/github\.com\/[^/]+\/([^/]+)\/pull\//, "$1#") };
-  if (typeof pr === "number") return { url: null, label: `#${pr}` };
+  if (typeof pr === "string") {
+    const n = Number(/\/pull\/(\d+)/.exec(pr)?.[1] ?? /^#?(\d+)$/.exec(pr)?.[1]) || null;
+    return { url: /^https?:/.test(pr) ? pr : null, number: n, label: pr.replace(/^https?:\/\/github\.com\/[^/]+\/([^/]+)\/pull\//, "$1#") };
+  }
+  if (typeof pr === "number") return { url: null, number: pr, label: `#${pr}` };
   const n = pr.number ?? null, url = pr.url ?? null;
-  return { url, label: n ? `#${n}${pr.state ? ` ${String(pr.state).toLowerCase()}` : ""}` : url ?? "PR" };
+  return { url, number: n, label: n ? `#${n}${pr.state ? ` ${String(pr.state).toLowerCase()}` : ""}` : url ?? "PR" };
 }
 
 // The folder whose changes mean the snapshot changed: the repo's state directory

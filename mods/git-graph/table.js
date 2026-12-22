@@ -572,7 +572,10 @@ export const TableMethods = {
           .child(div().flex_none().text_size(TYPE.label).text_color(t.dim).child(this.search.query ? `${at >= 0 ? at + 1 : "–"}/${m.length}${this.hasMore ? "+" : ""}` : ""))
           .child(div().flex_none().text_size(TYPE.label).text_color(t.dim).child("n N next/prev · esc graph · ⌫ clear")));
       })
-      .when(this.dialog && !this.search.open && !this.search.typing && !this.search.query, (e) => e.child(div().flex_1().min_w(0).pl(12).truncate().text_right().text_size(TYPE.label).text_color(t.dim)
+      // Local change: the PR view's verbs on the right, as pr-board's card offers them (the keys are in ? help).
+      .when(this.prMode() && this.pr.status === "ready" && !this.search.open && !this.search.typing && !this.search.query, (e) => e.child(div().flex_1()).child(this.prVerbsRow(t))
+        .child(div().flex_none().pl(6).text_size(TYPE.label).text_color(t.dim).child("? help")))
+      .when(!this.prMode() && this.dialog && !this.search.open && !this.search.typing && !this.search.query, (e) => e.child(div().flex_1().min_w(0).pl(12).truncate().text_right().text_size(TYPE.label).text_color(t.dim)
         .child(this.mark ? `marked ${this.mark.slice(0, 8)} · j k move · v compare with it · esc unmark` : this.selected ? "j k files · J K commits · c since base · \u2318-click compare · v view · o edit · d diff · r reset · \u2190 out · ? help"
           : "j k move · v mark · / search · b branches & tags · \u23ce review · \u21e7P push · \u21e7F ff · ? help")));
   },

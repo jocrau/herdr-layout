@@ -181,6 +181,11 @@ test("ids read short; numbers sort as numbers", () => {
   const short = shortener("acme-web-ep");
   assert.equal(short("acme-web-ep.12"), ".12");
   assert.equal(short("acme-web-other.3"), "other.3");
+  const nested = shortener("agent-fleet.status");
+  assert.equal(nested("agent-fleet.status.2"), ".2");
+  assert.equal(nested("agent-fleet.mainprknown"), "mainprknown");
+  assert.equal(nested("agent-fleet.flow.lockqueue"), "flow.lockqueue");
+  assert.equal(nested("pr-flow.x"), "pr-flow.x");
   assert.deepEqual([".10", ".9", ".2"].sort(natural), [".2", ".9", ".10"]);
 });
 
@@ -242,15 +247,15 @@ test("the epic phase: the last epic check (running, passed, failed) and the last
   assert.equal(epicPhase([failed, stopped]).check.lastPass, null);
   assert.deepEqual(epicPhase([]), { check: null, status: null });
   const pr = (v) => epicPhase([ev("epic.status", "2026-11-17T23:00:00+00:00", { closed: 6, total: 6, followups: [], pr: v })]).status.pr;
-  assert.deepEqual(pr("https://github.com/acme/api/pull/42"), { url: "https://github.com/acme/api/pull/42", label: "api#42" });
-  assert.deepEqual(pr(42), { url: null, label: "#42" });
-  assert.deepEqual(pr({ number: 42, url: "https://github.com/acme/api/pull/42", state: "OPEN" }), { url: "https://github.com/acme/api/pull/42", label: "#42 open" });
+  assert.deepEqual(pr("https://github.com/acme/api/pull/42"), { url: "https://github.com/acme/api/pull/42", number: 42, label: "api#42" });
+  assert.deepEqual(pr(42), { url: null, number: 42, label: "#42" });
+  assert.deepEqual(pr({ number: 42, url: "https://github.com/acme/api/pull/42", state: "OPEN" }), { url: "https://github.com/acme/api/pull/42", number: 42, label: "#42 open" });
 });
 
 test("the epic status: the current one from fleet status --json first, else the last wave's event", () => {
   const live = { closed: 55, total: 62, followups: ["e.1", "e.2", "e.3"], untriaged: [], pr: "https://github.com/acme/api/pull/9" };
   const snap = normalize({ epic: { id: "e", status: live }, beads: [] }, "/r");
-  assert.deepEqual(snap.epic.status, { closed: 55, total: 62, followups: ["e.1", "e.2", "e.3"], untriaged: [], pr: { url: live.pr, label: "api#9" } });
+  assert.deepEqual(snap.epic.status, { closed: 55, total: 62, followups: ["e.1", "e.2", "e.3"], untriaged: [], pr: { url: live.pr, number: 9, label: "api#9" } });
   const event = { status: statusOf({ closed: 50, total: 62, followups: ["e.1"] }) };
   assert.equal(currentStatus(snap, event), snap.epic.status, "the tracker's, read now, wins");
   // An older agent-fleet (no epic.status in the JSON) or a tracker that can't say (null): the event's.

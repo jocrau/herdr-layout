@@ -90,6 +90,19 @@ class BeadsView(unittest.TestCase):
             "P1", "P2", "P3", "is:ready", "is:blocked", "assignee:Bo Li", "assignee:none",
             "risk", "owner:alice", "label:type:odd"])
 
+    def test_a_focus_is_cut_from_the_whole_tree_as_bd_list_parent_draws_it(self):
+        tree = ("○ x-a A\n"
+                "├── ○ x-a.1 \x1b[2mOne\x1b[m\n"
+                "│   ├── ○ x-a.1.1 Deep\n"
+                "│   └── ○ x-a.1.2 Deeper\n"
+                "└── ○ x-a.2 Two\n"
+                "○ x-b B\n"
+                "\nStatus: ○ open\n")
+        self.assertEqual(self.bv.subtree(tree, "x-a.1"),
+                         "○ x-a.1 \x1b[2mOne\x1b[m\n├── ○ x-a.1.1 Deep\n└── ○ x-a.1.2 Deeper\n")
+        self.assertEqual(self.bv.subtree(tree, "x-a.2"), "")  # no children: bd prints none
+        self.assertIsNone(self.bv.subtree(tree, "x-gone"))  # not in the tree: ask bd
+
     def test_a_failing_bd_keeps_the_last_list(self):
         st = self.state()
         good = self.bv.fetch(st, fresh=True)
@@ -222,6 +235,38 @@ class BeadsView(unittest.TestCase):
     def test_delete_closes_nothing_on_any_other_key(self):
         for key in ("n", "esc", "\x03"):
             self.assertEqual(self.closes(key)[0], [], key)
+
+    def test_menu_offers_copies_and_the_views_actions(self):
+        items = self.bv.menu_items("x-1", "1", {"title": "  One\nbead ", "status": "open"}, False)
+        labels = [i and i[0] for i in items]
+        self.assertEqual(labels, ["Copy ID", "Copy title", "Copy ID and title", None, "Show details",
+                                  "Show only its subtree", "Edit…", "Labels…", "Close…"])
+        self.assertEqual(items[2][2], ("copy", "x-1 One bead"))
+        self.assertIn("edit x-1", items[6][2][1])
+
+    def test_menu_leaves_out_what_does_not_apply(self):
+        labels = [i and i[0] for i in self.bv.menu_items("x-1", "0", {"status": "closed"}, True)]
+        self.assertEqual(labels, ["Copy ID", None, "Hide details", "Edit…", "Labels…"])
+
+    def test_menu_pick_is_printed_once(self):
+        import contextlib, io
+        os.makedirs(self.bv.CACHE_DIR, exist_ok=True)
+        self.bv.write(self.bv.MENU_FILE, "toggle-preview")
+        first, again = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(first):
+            self.bv.menu_pick()
+        with contextlib.redirect_stdout(again):
+            self.bv.menu_pick()
+        self.assertEqual((first.getvalue().strip(), again.getvalue()), ("toggle-preview", ""))
+
+    def test_menu_opens_below_its_row_or_above_it_at_the_bottom(self):
+        class FakeTerm:
+            def size(self): return 24, 80
+        items = self.bv.menu_items("x-1", "0", {"title": "One"}, False)
+        self.assertEqual(self.bv.Menu(FakeTerm(), items, 3, 4).top, 4)
+        low = self.bv.Menu(FakeTerm(), items, 20, 78)
+        self.assertEqual(low.top + low.height, 20)
+        self.assertEqual(low.left + low.width, 80)
 
 
 if __name__ == "__main__":

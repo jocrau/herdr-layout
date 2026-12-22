@@ -153,6 +153,10 @@ export function recordOf(f) {
     // Where Atlantis stands on the head of your own PR (pr-flow 0.56.0, capability `automation`):
     // { state: plan|plan-error|applied|apply-error, plan_url, at }, or null.
     atlantis: f.atlantis && typeof f.atlantis === "object" ? f.atlantis : null,
+    // How the PR's last round ended, a session's or a job's (pr-flow 0.68.0, capability `round-end`): { at, sha, run,
+    // host, status: done|decision|blocked|failed, next, questions: [{ text, options, default }], reason, summary }
+    // while the head is `sha`, else null (lib/prmodel.js roundEndOf).
+    roundEnd: f.round_end && typeof f.round_end === "object" ? f.round_end : null,
   };
 }
 
@@ -789,16 +793,25 @@ export async function toPrTab(key, text, { fresh = null } = {}) {
   const k = parseKey(key);
   const folder = k ? await checkoutOf(k.slug) : null;
   const start = typeof fresh === "function" ? await fresh() : fresh;
-  await openTab(newTab(key, { folder, text, start }));
+  await openTab(newTab(key, { folder, text, start, host: await hosted() }));
   return "opened";
 }
 
 // tab.new for the PR's tab: Claude started from the prompt (one argument, newlines and all), else started
-// plain with the shorthand as its first message.
-export const newTab = (key, { space, folder, text, start }) => ({
-  name: tabName(key), ...(space ? { space } : {}), ...(folder ? { folder } : {}),
-  ...(start ? { argv: ["claude", start] } : { argv: ["claude"], task: text }), focus: true,
-});
+// plain with the shorthand as its first message. `host`: started with PR_FLOW_HOST=pr-board (tab.new takes no
+// environment, so through env), which tells pr-flow the board follows the session: its round ends with a recorded
+// outcome instead of offering `watch` or asking (ENGINE.md "Round end").
+export const HOST = "pr-board";
+export const newTab = (key, { space, folder, text, start, host = false }) => {
+  const claude = host ? ["env", `PR_FLOW_HOST=${HOST}`, "claude"] : ["claude"];
+  return {
+    name: tabName(key), ...(space ? { space } : {}), ...(folder ? { folder } : {}),
+    ...(start ? { argv: [...claude, start] } : { argv: claude, task: text }), focus: true,
+  };
+};
+
+// Whether this pr-flow reads PR_FLOW_HOST and records how rounds end (capability `round-end`, pr-flow 0.68.0).
+const hosted = async () => (await capabilities()).has("round-end");
 
 // pr-flow's opening message for a fresh session doing `verb` on the PR (`prompt <pr> <verb> --json`, pr-flow
 // 0.31.0): the prompt text, or null (an older pr-flow, or a verb that isn't a session's: the tab then starts
@@ -830,7 +843,7 @@ export async function talkTab(key, row) {
   if (showPrTab(key)) return "shown";
   const k = parseKey(key);
   const folder = k ? await checkoutOf(k.slug) : null;
-  await openTab(newTab(key, { folder, start: talkPrompt(key, row, folder) }));
+  await openTab(newTab(key, { folder, start: talkPrompt(key, row, folder), host: await hosted() }));
   return "opened";
 }
 

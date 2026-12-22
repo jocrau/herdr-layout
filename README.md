@@ -13,7 +13,7 @@ agent-fleet runs.
 |---|---|---|
 | ⌘⇧O | **File browser** (window; ⌘⌥O docks it in the side panel) | The focused terminal's repository as a tree on the left (NERDTree keys: `u` goes up a folder, even above the repository, `C` makes a folder the tree, `P` goes back, and at the repository's top starts afresh), the file under the cursor rendered on the right: Markdown with Mermaid diagrams, JSON and YAML as code (`s` shows their tree), CSV tables, images, PDF, and source in vim's normal mode (`j k`, `gg G 42G`, `/` with `n N`, `V` and `yy` to copy lines) with `i` to edit in place and Esc to step back. `/` in the tree filters the whole repository by name, as a reduced tree with the matched letters lit; a path typed there instead (`~/Code/x/`, `/tmp`, `../y`) lists its folder, Tab completes it as a shell does, and Enter opens a folder as the tree or a file in it. Drag the tree's edge (or `⌃W < >`) to resize; the status bar says the mode, the keys that matter there and where you are. Closed and opened again, it is back on the file and folders you left in that repository. `?` lists every key. |
 | ⌘⇧G | **Git graph** (dialog) | The history of every branch. Fetch, fast-forward every branch that is only behind its upstream, push, commit. Checking out a branch asks: here, or in a new worktree (`.worktrees/<branch>`, opened as a tab in this space); `⇧B` starts a new branch the same way. A branch checked out in another worktree shows a folder icon, and double-clicking it opens that worktree as a tab in the space you opened the graph from. Merging makes a merge commit by default (untick it to fast-forward). Right-click a commit to reset the current branch to it (soft, mixed or hard) or, as in Fork, to move another branch there ("Reset a branch to this commit…": it asks which, and only that branch moves). A commit's PR chip opens the pull request on GitHub; in its details the hash, origin's branches and `#123` in the message are links, and right-click a commit or branch for "Open … on GitHub". `/` searches commits, `b` (or a click on the branch at the top) picks a branch (with ahead/behind and its pull request; `⌃O` worktree, `⌃D` delete, `⌃X` remove its worktree); right-click the branch at the top, or the status bar's, to pull, push or fetch, `⇧R` switches to another repository (or click its name), ⏎ reviews a commit as changed files beside their diff (`c` switches to everything since the base branch, as a PR shows it; ← goes back out, ⏎ or ⇥ again closes it), `v` views a file as it was at that commit in the file browser, `o` edits it in the file browser, `d` shows the change in your diff tool, and on the uncommitted changes `r` resets a file (unstage it or discard its change, after asking). |
-| ⌘⇧B | **Beads** (dialog) | The [beads](https://github.com/steveyegge/beads) issues of the focused repository as a foldable tree, with details, editing and labels. |
+| ⌘⇧B | **Beads** (dialog) | The [beads](https://github.com/steveyegge/beads) issues of the focused repository as a foldable tree, with details, editing and labels. Right-click a bead to copy its ID or title, or for its other actions. |
 | ⌘N | **New space** (dialog) | Asks for a name and a folder: type to filter the git repositories under your code folder (`~/Code`, or `code_dir` in the [settings](#settings)), with the one you're in first, then recent ones; or Home, or Browse… for any folder. Opens a space there with that name, its first tab named the same, and Claude Code running there as the Remote Control session of that name (`claude --remote-control <name>`). All from the keyboard: Enter right after the name opens it in the repository you're in; Tab moves to the folder, ↑↓ pick, Enter opens. The + in the spaces list and a worktree's "Open as space" ask the same way. |
 | ⌘⌥O | Side panel | The file browser in one column (the tree, or the file you open: ⏎ or a click opens it, Escape goes back), following the focused terminal's repository, and Herdr's Changes panel. |
 | ⌘⇧R | **PR board** (pane on the right; pressed again: the keyboard into it; pressed in it: hidden; ⌘⌥R opens the PR view) | Your [pr-flow](#pr-board) queue of pull requests, grouped by your next move: what each PR is, who's in it, and the next step; the PR view reviews one in the git graph with its findings. See [PR board](#pr-board). |
@@ -60,7 +60,7 @@ archives and binaries still open the usual way.
 
 The agents list shows each agent with its space's avatar, and a pane you named under that name; the Dock icon
 counts the agents that need you. Right-click an agent to pin it to the top or
-mark it unread: an idle agent marked unread waits in Done until you go back to it. The status bar can show your Claude
+mark it unread: an idle agent marked unread waits in Done until you go back to it. The sidebar footer can show your Claude
 subscription usage (see below).
 
 The dialogs and both boards use the same keys, for vim and arrow users alike: `j k` or `↑ ↓` move,
@@ -292,7 +292,7 @@ herdr-app do layout.switch '{"name":"workbench"}'
 | ⌘⇧R PR board | The pr-flow Claude Code plugin (not public yet; see [PR board](#pr-board)), Node 20+ and `gh` |
 | `d` in the git graph | Git's diff tool, set in git so Herdr finds it however it was started: `git config --global diff.tool vscode` |
 | `claude-resume` after a reboot | Optional: [`extras/claude-resume`](extras/claude-resume) and the status line below (see [Resuming Claude sessions](#resuming-claude-sessions-after-a-reboot)) |
-| Usage in the status bar | Optional: a Claude Code status line that writes `~/.local/state/claude-usage.json`, such as [`extras/claude-statusline.py`](extras/claude-statusline.py) (see [Usage](#usage)) |
+| Usage in the sidebar footer | Optional: a Claude Code status line that writes `~/.local/state/claude-usage.json`, such as [`extras/claude-statusline.py`](extras/claude-statusline.py) (see [Usage](#usage)) |
 
 Everything else is optional: a missing tool hides its feature.
 
@@ -308,7 +308,7 @@ their folders, which is how they get their data:
   diff tool when you ask for them.
 - **Files read:** your repositories; the layout's settings file (see [Settings](#settings)); agent-fleet's state under `~/.local/state/agent-fleet` (watched for changes);
   pr-flow's state folder (watched; its PR records are read for branches, reviewers and findings);
-  `~/.local/state/claude-usage.json` for the status bar; `~/.claude/projects` (only
+  `~/.local/state/claude-usage.json` for the sidebar footer; `~/.claude/projects` (only
   `claude-resume`, to find a session's transcript).
 - **Files written:** only by your actions (a commit, an edit in the file browser, a beads
   edit), plus the mods' own remembered sizes and settings in Herdr's storage. Two exceptions:
@@ -365,12 +365,13 @@ The status bar shows only what the window doesn't show elsewhere: the focused te
 repository and branch, `↑` commits to push and `↓` commits behind its upstream (as of the last
 fetch; or "not pushed", "upstream gone"), and the branch's pull request with its stage when pr-flow
 tracks it (a click opens the PR view); how many agents need you (a click goes to the next one);
-the machine, when the space runs on another one; and your Claude usage (below). It also keeps the
+the machine, when the space runs on another one. It also keeps the
 order of the panes you used for ⌥Tab.
 
 ### Usage
 
-The status bar shows your Claude subscription usage (the 5-hour and 7-day windows: share used,
+The sidebar's footer, beside the settings gear, shows your Claude subscription usage (the 5-hour
+and 7-day windows: share used,
 pace, projection at reset) once `~/.local/state/claude-usage.json` exists. Claude Code only
 hands those numbers to its status line, so a status line has to save them.
 [`extras/claude-statusline.py`](extras/claude-statusline.py) does that, and shows a compact

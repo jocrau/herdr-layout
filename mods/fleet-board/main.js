@@ -336,9 +336,9 @@ export default class FleetBoard extends View {
     const g = this.graphMemo, short = shortener(this.s.epic.id);
     this.order = []; this.ordered = new Set(); this.drawn = new Map(); this.pinned = null;
     this.confirmDrawn = false; this.mono = mono; // item() draws a bead's question under it (confirmBar needs the font)
-    // The id column fits the longest short id (monospace, ~7.5 px a character at this size), up to 11 characters:
+    // The id column fits the longest short id (monospace, ~7.5 px a character at this size), up to 16 characters:
     // a longer id is cut with "…" (the open row's details show it whole), so the title keeps its room.
-    this.idW = Math.round(Math.min(6 + 7.5 * 11, Math.max(40, 6 + 7.5 * Math.max(0, ...this.s.beads.map((b) => short(b.id).length)))));
+    this.idW = Math.round(Math.min(6 + 7.5 * 16, Math.max(40, 6 + 7.5 * Math.max(0, ...this.s.beads.map((b) => short(b.id).length)))));
     const body = this.help ? this.keyList(t) : this.view === "board" ? this.board(t, mono, g, short, now) : this.lanes(t, mono, g, short, now);
     // The selected bead on screen after a move, a view switch or a new filter.
     if (this.reveal) {

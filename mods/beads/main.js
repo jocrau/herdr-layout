@@ -1,10 +1,11 @@
 import { View, div } from "gpui-kit";
-import { focused, terminals, spaces, panes, hc, exec, home, appHome, openOverlay, closeOverlay, props, shared, setShared, notify } from "herdr";
+import { focused, terminals, spaces, panes, hc, exec, home, appHome, openOverlay, closeOverlay, props, shared, setShared, notify, run } from "herdr";
 
 // cmd+shift+b (`mod.open:beads`): toggle beads-view for the focused terminal's repo
 // as a dialog over the tab, with the keyboard on it.
 // This mod is only a launcher: it starts beads-view, shows it and closes itself.
-// Esc / q in beads-view ends the program, which closes the dialog too.
+// Esc / q in beads-view ends the program, which closes the dialog too. Right-clicks go to beads-view (its menu for
+// a bead); Shift+right-click is still Herdr's terminal menu.
 // beads-view ships in this folder (mods/beads/beads-view).
 // Opened with props {select: "<bead id>", folder: "<repo>"} (the fleet board's "in beads"), it starts on that
 // bead with its details open, replacing a beads view that is already open instead of closing it.
@@ -73,6 +74,8 @@ async function showWhenSeen(cx, terminal) {
         layout: { type: "block", content: { terminal } },
       });
       setShared(KEY, { overlay, terminal });
+      // beads-view has its own right-click menu for a bead; Shift+right-click still opens Herdr's.
+      run("terminal.right_click", { to: "program", terminal });
       return;
     }
     await cx.sleep(50);

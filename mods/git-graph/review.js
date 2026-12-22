@@ -29,7 +29,8 @@ export const ReviewMethods = {
   // Local change: the file list's width: dragged (remembered), else a third of the review;
   // the diff keeps at least 240.
   filesWidth() {
-    const width = this.reviewWidth(), want = this.filesSplit ?? Math.min(560, Math.max(300, width * 0.34));
+    // In the PR view the left column is the notes (the files a line under them): about 40%.
+    const width = this.reviewWidth(), want = this.filesSplit ?? (this.prMode?.() ? Math.min(760, Math.max(340, width * 0.4)) : Math.min(560, Math.max(300, width * 0.34)));
     return Math.round(Math.max(200, Math.min(want, width - 240)));
   },
 
@@ -110,6 +111,7 @@ export const ReviewMethods = {
         return;
       }
       this.pick(commit, cx);
+      if (this.prMode()) this.zone = "notes"; // the PR view starts in its notes
       cx.timer.after(0, () => { const i = this.index.get(hash); if (i !== undefined) this.scrollHandle.scroll_to_item(i, "center"); });
     });
   },
@@ -413,7 +415,9 @@ export const ReviewMethods = {
       .when(this.prReviewing(), (el) => el.child(this.prNotes(t, mono)))
       .when(Boolean(lines), (el) => el.child(v_flex().pt(6).children(lines.split("\n").map((line) => linked(line || " ", t.muted)))))
       .when(Boolean(d?.error), (el) => el.child(div().text_color(t.ansi1).child(d.error)));
-    const info = this.notesFit(v_flex().id("graph-details").flex_none().overflow_y_scrollbar().px(14).py(10).child(body));
+    // The PR view's review: its notes fill the column (pr.js prNotesList); the files are a line under them.
+    const prCol = this.prMode() && this.prReviewing();
+    const info = prCol ? this.prNotesList(t, mono) : this.notesFit(v_flex().id("graph-details").flex_none().overflow_y_scrollbar().px(14).py(10).child(body));
     const add = files.reduce((n, f) => n + f.add, 0), del = files.reduce((n, f) => n + f.del, 0);
     const filesId = `${this.listId}-files`;
     const fileList = v_virtual_list(filesId, files.length, 24, (i) => String(i), (range) => files.slice(range.start, range.end).map((f, o) => {
@@ -441,12 +445,16 @@ export const ReviewMethods = {
           .on_click(() => showChanges()).child("Open Changes")))
         .child(close))
       .child(info)
-      .child(this.notesHandle(t))
-      .child(h_flex().h(26).flex_none().px(14).gap(8).items_center().text_size(TYPE.label)
+      .when(!prCol, (e) => e.child(this.notesHandle(t)))
+      .child(h_flex().id("graph-files-line").h(26).flex_none().px(14).gap(8).items_center().text_size(TYPE.label)
+        .when(prCol, (e) => e.border_t(1).border_color(t.border).cursor_pointer().hover((x) => x.bg(t.hover)).on_click((_e, cx) => this.prToggleFiles(cx))
+          .child(div().flex_none().w(10).text_color(t.dim).child(this.prFilesOpen() ? "▾" : "▸")))
         .child(div().text_color(zone === "files" ? t.accent : t.muted).when(zone === "files", (e) => e.font_semibold()).child(d ? count(files.filter((f) => !f.fold).length + (d.noise?.length ?? 0) + (d.more ?? 0), "file") : "Loading files…"))
         .when(add > 0 || del > 0, (e) => e.child(div().text_color(t.ansi2).child(`+${add}`)).child(div().text_color(t.ansi1).child(`−${del}`)))
-        .child(div().flex_1()).child(this.prViewedCount(t) ?? div()))
-      .child(div().relative().flex_1().min_h(0).px(4).child(fileList).child(Scrollbar.vertical(filesId).viewport_from_layout().absolute().inset_0()));
+        .child(div().flex_1()).child(this.prViewedCount(t) ?? div())
+        .when(prCol, (e) => e.child(div().flex_none().text_color(t.dim).child("e"))))
+      .when(!prCol || this.prFilesOpen(), (e) => e.child(div().relative().when(!prCol, (x) => x.flex_1()).when(prCol, (x) => x.flex_none().h(this.prFilesHeight(files.length)))
+        .min_h(0).px(4).child(fileList).child(Scrollbar.vertical(filesId).viewport_from_layout().absolute().inset_0())));
     const diff = this.diff;
     // Wrapped to another width (the dialog or the files' edge moved): wrapped again.
     if (diff?.raw && this.wrapLines && diff.chars !== this.diffChars()) diff.rows = this.diffView(diff);
@@ -454,6 +462,8 @@ export const ReviewMethods = {
     const right = v_flex().flex_1().min_w(0).h_full().min_h(0)
       .child(h_flex().h(32).flex_none().px(10).gap(6).items_center().border_b(1).border_color(t.border).text_size(TYPE.label)
         .child(div().flex_1().min_w(0).truncate().font_family(mono).text_color(t.foreground).child(diff?.path ?? (files.length ? "" : d ? "No changed files" : "")))
+        // With the file list folded to its line: which file this is, and j k for the others.
+        .when(prCol && files.length > 1, (e) => e.child(div().flex_none().text_color(t.dim).child(`${(this.fileAt ?? 0) + 1} of ${files.length} · j k`)))
         .child(this.prDiffStop(t) ?? div())
         .when(Boolean(diff), (e) => e.child(this.diffSwitches(t))))
       .child(div().flex_1().min_h(0).relative().font_family(mono).text_size(TYPE.label)
@@ -632,7 +642,9 @@ export const ReviewMethods = {
     const scroll = (d) => toLine(Math.max(page, this.diffAt ?? 0) + d * page);
     const hunk = (d) => { for (let i = (this.diffAt ?? 0) + d; i >= 0 && i < rows.length; i += d) if (rows[i].kind === "@" || rows[i].start) return toLine(i); };
     const commitStep = (d) => { this.moveTo(this.cursorIndex() + d, cx); this.fileAt = 0; this.fileScroll.scroll_to_item(0); };
-    const back = () => { this.zone = "graph"; };
+    // Back: in the PR view to the notes (the graph is a line there), else to the graph.
+    const prCol = this.prMode() && this.prReviewing();
+    const back = () => { this.zone = prCol ? "notes" : "graph"; if (prCol) this.pr.noteReveal = true; };
     const act = {
       j: () => toFile(this.fileAt + 1), down: () => toFile(this.fileAt + 1), k: () => toFile(this.fileAt - 1), up: () => toFile(this.fileAt - 1),
       g: () => toFile(0), "shift-g": () => toFile(files.length - 1),
@@ -640,7 +652,7 @@ export const ReviewMethods = {
       "ctrl-d": () => scroll(1), pagedown: () => scroll(1), space: () => scroll(1),
       "ctrl-u": () => scroll(-1), pageup: () => scroll(-1), "shift-space": () => scroll(-1),
       "]": () => hunk(1), "[": () => hunk(-1),
-      h: back, left: back, "shift-tab": back, tab: () => this.closeDetails(cx),
+      h: back, left: back, "shift-tab": back, tab: () => (prCol ? back() : this.closeDetails(cx)),
       x: () => this.closeDetails(cx), r: () => this.resetFile(), o: () => this.openFile(cx), d: () => this.diffInTool(cx), v: () => this.viewFile(cx), c: () => this.toggleSince(cx), w: () => this.toggleSpace(cx), "shift-w": () => this.toggleWrap(cx), s: () => this.toggleAsFile(cx),
       "-": () => this.setSplit(this.detailsHeight() - 3 * ROW, cx), "=": () => this.setSplit(this.detailsHeight() + 3 * ROW, cx),
     };

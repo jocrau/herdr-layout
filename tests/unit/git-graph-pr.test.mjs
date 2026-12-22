@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import { register } from "node:module";
 
 register("./stub-hooks.mjs", import.meta.url);
-const { changedLines, wrapText } = await import("../../mods/git-graph/pr.js");
+const { changedLines, wrapText, descriptionBlocks } = await import("../../mods/git-graph/pr.js");
+const { askFor, confirmSpec, confirmHeight } = await import("../../lib/confirm.js");
 
 test("the lines a PR changed are the new side's lines of each hunk; a deletion-only hunk changes none", () => {
   const diff = "diff --git a/x b/x\n@@ -3,0 +4,2 @@\n+a\n+b\n@@ -10 +12 @@\n-c\n+d\n@@ -20,2 +21,0 @@\n-e\n-f\n";
@@ -96,6 +97,26 @@ test("a note on a range heads it (above its first line); a note on one line goes
   const rows = [1, 2, 3, 4, 5].map((n) => ({ kind: " ", number: n, text: `l${n}` }));
   const out = PrMethods.prDiffRows.call(g, "a.js", rows).map((r) => (r.kind === "F" ? `[${r.text.split(":")[0]}]` : r.number));
   assert.deepEqual(out, [1, "[Look here (lines 2–4)]", 2, 3, "[F1 high]", 4, 5]);
+});
+
+test("a note on lines only partly in the diff shows them all: the others from the file, as unchanged lines under a header", async () => {
+  const { PrMethods } = await import("../../mods/git-graph/pr.js");
+  const { withRange } = await import("../../mods/git-graph/git.js");
+  const lines = Array.from({ length: 12 }, (_, i) => `l${i + 1}`);
+  // A hunk at 8 (a line removed before 9), another at 11; the note on 3-9.
+  const rows = [{ kind: "@", text: "@@ -8,3 +8,2 @@" }, { kind: " ", number: 8, text: "l8" }, { kind: "-", number: 9, text: "old" }, { kind: "+", number: 9, text: "l9" },
+    { kind: "@", text: "@@ -12 +11 @@" }, { kind: " ", number: 11, text: "l11" }];
+  const label = (r) => (r.kind === "@" ? r.text.startsWith("⋯") ? `[${r.text}]` : "@" : `${r.kind}${r.number}`);
+  assert.deepEqual(withRange(rows, 3, 9, lines).map(label), ["[⋯ lines 3–7, not changed: shown for the note on them]", " 3", " 4", " 5", " 6", " 7", "@", " 8", "-9", "+9", "@", " 11"]);
+  assert.deepEqual(withRange(rows, 9, 11, lines).map(label), ["@", " 8", "-9", "+9", "[⋯ line 10, not changed: shown for the note on them]", " 10", "@", " 11"]);
+  assert.equal(withRange(rows, 1, 3, lines), rows, "wholly outside: left out (the card shows its code)");
+  assert.equal(withRange(rows, 8, 9, lines), rows, "all shown already");
+  assert.equal(withRange(rows, 3, 9, undefined), rows, "the file not read yet");
+  const g = { prReviewing: () => true, filesWidth: () => 300, reviewWidth: () => 900, width: 900, prFindings: PrMethods.prFindings, prPlanFindingIds: PrMethods.prPlanFindingIds, prPlanItems: PrMethods.prPlanItems, prPlanLive: PrMethods.prPlanLive,
+    pr: { findings: [], fAt: -1, lAt: -1, tAt: -1, threads: [], code: new Map([["a.js", { lines }]]) },
+    prLooks: () => [{ path: "a.js", line: 6, end_line: 8, why: "w" }], prDraftComments: () => [] };
+  const out = PrMethods.prDiffRows.call(g, "a.js", rows).map((r) => (r.kind === "F" ? `[${r.text}]` : label(r)));
+  assert.deepEqual(out.slice(0, 5), ["[⋯ lines 6–7, not changed: shown for the note on them]", "[Look here (lines 6–8): w]", " 6", " 7", "@"]);
 });
 
 // A view --json as pr-flow 0.33.0 prints it (ENGINE.md "Drafts"), trimmed.
@@ -386,4 +407,26 @@ test("a click on a note's card stays in the notes for a file outside the diff; i
   PrMethods.prGo.call(g, "README.md", 667, cx, true);
   PrMethods.prGo.call(g, "ci.yml", 590, cx);
   assert.deepEqual(went, ["notify", "README.md:667", "ci.yml:590"]);
+});
+
+test("a PR description reads as headings, paragraphs, list items and code; comments, images and marks left out", () => {
+  const md = "<!-- template -->\n## Summary\nKeeps **Try again** when\na retry `fails`.\n\n- one [link](http://x)\n  - [x] done\n![img](a.png)\n```\ncode()\n```\n---\nLast";
+  assert.deepEqual(descriptionBlocks(md), [
+    { kind: "h", text: "Summary" },
+    { kind: "p", text: "Keeps Try again when a retry fails." },
+    { kind: "li", text: "one link", depth: 0 },
+    { kind: "li", text: "☑ done", depth: 1 },
+    { kind: "code", text: "code()" },
+    { kind: "p", text: "Last" },
+  ]);
+  assert.deepEqual(descriptionBlocks(""), []);
+});
+
+test("a verb's question names it as title and yes; close and discard are dangerous", () => {
+  assert.deepEqual(askFor("approve", { label: "Approve", confirm: "Approve #3?" }, "repo#3"), { title: "Approve repo#3", text: "Approve #3?", yes: "Approve", danger: false });
+  assert.equal(askFor("close", { label: "Close" }, "repo#3").danger, true);
+  assert.equal(askFor("handback", null, "repo#3").yes, "Handback");
+  const s = confirmSpec({ title: "T", text: "x", lines: [{ text: "✔ ok", ok: true }, { text: "" }], yes: "Merge" });
+  assert.deepEqual(s, { title: "T", detail: "x", lines: [{ text: "✔ ok", ok: true }], confirm: "Merge", danger: false });
+  assert.ok(confirmHeight({ text: "a".repeat(200) }) > confirmHeight({ text: "a" }));
 });

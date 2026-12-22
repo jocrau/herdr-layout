@@ -263,9 +263,13 @@ export function story(b, events, now) {
 
 // Each id as short as it reads: the epic's own beads without the epic (".12", ".snapshot"), others without
 // the repository's prefix (acme-web-erd.8.16: "erd.8.16").
+// A bead's id without what it shares with the epic's: the epic's own id (agent-fleet.status.3 → .3), the epic's
+// parent (agent-fleet.mainprknown → mainprknown, for an epic agent-fleet.status), or the repo's prefix (acme-web-3 → 3).
 export function shortener(epic) {
+  const dot = epic.lastIndexOf("."), parent = dot > 0 ? epic.slice(0, dot + 1) : "";
   const dash = epic.lastIndexOf("-"), repo = dash > 0 ? epic.slice(0, dash + 1) : "";
-  return (id) => (id.startsWith(epic + ".") ? id.slice(epic.length) : repo && id.startsWith(repo) ? id.slice(repo.length) : id);
+  return (id) => (id.startsWith(epic + ".") ? id.slice(epic.length) : parent && id.startsWith(parent) && id.length > parent.length ? id.slice(parent.length)
+    : repo && id.startsWith(repo) ? id.slice(repo.length) : id);
 }
 
 // Who waits for whom among the open beads; the critical path; how many each unblocks.

@@ -17,7 +17,7 @@ call read: every call (each tool step of a turn) re-reads the whole
 context, so a large one uses the 5-hour and weekly limits fast, even when
 the bar looks low on a 1M-token model. Time for /compact or a fresh session.
 
-Also saves the rate limits for herdr-app's status bar (its usage-status mod
+Also saves the rate limits for herdr-app's sidebar footer (its sidebar-footer mod
 reads ~/.local/state/claude-usage.json).
 
 Inside herdr-app it also labels its terminal with the context used

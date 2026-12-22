@@ -7,24 +7,31 @@
 // view (esc steps back out); reviewing such a branch's head since base shows the PR's notes there too (a "lite" PR:
 // this.pr with lite set, without the PR view's bar, scope and frame).
 import { div } from "gpui-kit";
-import { v_flex, h_flex, Popup, Scrollbar, v_virtual_list, VirtualListScrollHandle, Input, InputState } from "gpui-base";
+import { v_flex, h_flex, Popup, Scrollbar, v_virtual_list, VirtualListScrollHandle, ScrollHandle, Input, InputState } from "gpui-base";
 import { exec, notify, props, shared, setShared, openOverlay, closeOverlay } from "herdr";
 import { OPEN_PR, VIEW_OPEN, lastQueue, readQueue, queueRows, showPr, findingsOf, prRange, doVerb, verbPlan, jobFor, jobText, showPrTab, prTab, tabName, openPrView, parseKey, act,
   draftView, draftOf, draftVersions, versionLabel, draftText, draftNotes, draftCommand, rewordDraft, jobShow, capabilities, prView, viewRow, openFromView, viewIsFull, notesOf, detailJob,
   fixPlanOf, PLAN_VERDICTS, planWords, goWords, planOpen, typeIntoTab } from "./lib/prflow.js";
-import { prRow, sevColor, SEVERITIES, findingsBadge, ciGlyph, alpha, numWidth, repoWidth, tabDot } from "./lib/prrows.js";
-import { READ, CHIP, chipWidth, prUrl } from "./git.js";
-import { actionsFor, agentWaits, arrange, moveOf, nextStep, GROUPS } from "./lib/prmodel.js";
+import { prRow, sevColor, SEVERITIES, findingsBadge, ciGlyph, alpha, numWidth, repoWidth, tabDot, verbButton, verbWord, asks } from "./lib/prrows.js";
+import { READ, CHIP, chipWidth, prUrl, withRange } from "./git.js";
+import { actionsFor, agentWaits, arrange, moveOf, nextStep, GROUPS, VERB_KEYS, keyLabel } from "./lib/prmodel.js";
 import { tipText } from "./lib/tiptext.js";
 import { PAGE, VIEWER_CLOSED, count, DIFF_ROW, DIFF_CHAR } from "./common.js";
 import { splitter } from "./lib/splitter.js";
 import { fuzzy } from "./lib/fuzzy.js";
 import { TYPE } from "./lib/type.js";
+import { askConfirm, answered, askFor } from "./lib/confirm.js";
 
 const RAIL = 210;
 // The drafts' texts seen ({ "owner/repo#n@v": { v, body, comments, …, kept } }): pr-flow's view gives only the current
 // version's, and a version is never rewritten, so an older one picked is shown from here. The last DRAFT_KEEP.
 const DRAFT_TEXTS = "git-graph.draft-texts", DRAFT_KEEP = 40;
+// Verbs only the draft's card offers (it rewords the version shown there), never the bar.
+const DRAFT_ONLY = new Set(["shorter", "softer", "more", "reword"]);
+const STEPS_FOLDED = "git-graph.pr-steps-folded"; // the steps folded by hand, for every PR
+// The notes' sections opened or folded by hand ({ id: open }), for every PR; without an entry, SECTION_OPEN's default
+// (the description starts folded to its first line: what pr-flow says it changes is shorter and comes next).
+const SECTIONS = "git-graph.pr-sections", SECTION_OPEN = { description: false };
 const TONES = [["shorter", "Shorter"], ["softer", "Softer, kinder"], ["more", "More detail"]];
 // A draft comment's colour: not a finding's severity, not a place's accent, not a thread's.
 const draftColor = (t) => t.ansi6 ?? t.ansi4 ?? t.accent;
@@ -64,7 +71,7 @@ export function readingPath(findings, looks, paths, threads = [], drafts = [], p
     .sort((a, b) => at(a.path) - at(b.path) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0) || a.line - b.line || KIND_ORDER[a.kind] - KIND_ORDER[b.kind] || a.i - b.i);
 }
 
-export const THREADS_QUERY = "query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){pullRequest(number:$n){reviewThreads(first:100){nodes{id isResolved isOutdated path line originalLine comments(first:30){nodes{author{login} body}}}}}}}";
+export const THREADS_QUERY = "query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){pullRequest(number:$n){body reviewThreads(first:100){nodes{id isResolved isOutdated path line originalLine comments(first:30){nodes{author{login} body}}}}}}}";
 
 // GitHub's review threads (the GraphQL reviewThreads nodes) as { open, resolved }, each { id, path, line, outdated,
 // comments: [{ who, text }] }: a comment's text on one line, a suggestion block marked as one. An outdated thread is
@@ -79,6 +86,29 @@ export function reviewThreads(data) {
     comments: (n.comments?.nodes ?? []).map((c) => ({ who: c.author?.login ?? "someone", text: flat(c.body) })),
   })).filter((x) => x.comments.length);
   return { open: all.filter((x) => !x.resolved), resolved: all.filter((x) => x.resolved) };
+}
+
+// A PR description's Markdown as blocks to draw as plain text: { kind: "h" | "p" | "li" | "code", text, depth }.
+// HTML comments and images left out, links as their text, emphasis and code marks dropped; a paragraph's lines
+// joined; a task list's box kept as ☐ / ☑.
+export function descriptionBlocks(md) {
+  const out = [], inline = (x) => x.replace(/!\[[^\]]*\]\([^)]*\)/g, "").replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/<[^>]+>/g, "")
+    .replace(/(\*\*|__)(.+?)\1/g, "$2").replace(/(^|\W)[*_]([^*_]+)[*_](?=\W|$)/g, "$1$2").replace(/`([^`]*)`/g, "$1").trim();
+  let para = null, code = null;
+  const end = () => { if (para) { const text = inline(para.join(" ")); if (text) out.push({ kind: "p", text }); para = null; } };
+  for (const raw of String(md ?? "").replace(/<!--[\s\S]*?-->/g, "").replace(/\r/g, "").split("\n")) {
+    if (/^\s*```/.test(raw)) { if (code) { out.push({ kind: "code", text: code.join("\n") }); code = null; } else { end(); code = []; } continue; }
+    if (code) { code.push(raw); continue; }
+    const h = /^\s{0,3}#{1,6}\s+(.*)$/.exec(raw), li = /^(\s*)(?:[-*+]|\d+[.)])\s+(.*)$/.exec(raw);
+    if (!raw.trim()) end();
+    else if (h) { end(); const text = inline(h[1]); if (text) out.push({ kind: "h", text }); }
+    else if (li) { end(); const text = inline(li[2].replace(/^\[ \]\s*/, "☐ ").replace(/^\[[xX]\]\s*/, "☑ ")); if (text) out.push({ kind: "li", text, depth: Math.min(3, Math.floor(li[1].length / 2)) }); }
+    else if (/^\s*(---+|\*\*\*+)\s*$/.test(raw)) end();
+    else (para ??= []).push(raw.replace(/^\s*>\s?/, ""));
+  }
+  if (code) out.push({ kind: "code", text: code.join("\n") });
+  end();
+  return out;
 }
 
 // Resolves (or unresolves) a review thread: the GraphQL mutation, for `gh api graphql -f query=… -f id=…`.
@@ -125,6 +155,7 @@ export const PrMethods = {
     { const v = Number(shared("git-graph.pr-list-width")); this.railSplit = v > 0 ? v : null; }
     this.railOn = shared("git-graph.pr-list") === true; // the queue on the left: off unless asked for (⇧L)
     this.prPick = null; this.prPickScroll = VirtualListScrollHandle.new(); // the PR picker under the PR's name (p)
+    this.notesScroll = ScrollHandle.new(); // the PR view's notes, scrolled to the keyboard's item
     // While in PR mode: say this PR view is open (see openPrView), and take the PRs asked for from then on.
     this.prViewId = Math.random().toString(36).slice(2);
     cx.timer.every(10000, () => this.prBeat());
@@ -276,34 +307,209 @@ export const PrMethods = {
       .when(Boolean(pr.reviewed), (e) => e.child(tab("pr-mode-new", `Since my review · ${pr.newCommits}`, Boolean(pr.sinceReview), `Only the commits after your review at ${pr.reviewed.slice(0, 8)} (c)`)));
   },
 
-  // ---------- why it's here, what it changes, where to look (pr-flow's review notes)
+  // ---------- the notes: why it's here, what it says, what pr-flow found, your review
+  //
+  // One flat list of rows (each a child of the scrolled list, so the keyboard's item scrolls into view). A
+  // colleague's PR in the PR view goes in four steps, each open until you fold it: Understand (the description,
+  // what it changes), Read (the places to look, each finding under its place), Decide (open threads, a fix plan),
+  // Send (your draft review). Your own PR, and the notes in the plain graph (lite), as before, the description first.
+  // Each row that the keyboard reaches is an item ({ key, kind, i, step, row }): j k go through them (prNoteKey).
 
+  // A colleague's PR, in the PR view: the steps. Yours (pr-flow's author role, or a MY_ stage): the plain list.
+  prStepped() { const r = this.prRow(); return this.prMode() && !(r?.role === "author" || /^MY_/.test(r?.stage ?? "")); },
+
+  // The step you're at, from where the PR stands: a draft to send, a decision (pr-flow's REVIEWED or WAITING),
+  // something pr-flow found to read, else the start.
+  prStepNow() {
+    const pr = this.pr, st = this.prRow()?.stage ?? "";
+    if (pr.draft) return "send";
+    if (st === "REVIEWED" || st === "WAITING" || pr.threads?.length || planOpen(pr.plan)) return "decide";
+    if (pr.findings.length || this.prLooks().length) return "read";
+    return "understand";
+  },
+
+  // The steps folded by hand (remembered for every PR: nothing folds by itself).
+  prSectionOpen(id) { const v = (shared(SECTIONS) ?? {})[id]; return typeof v === "boolean" ? v : SECTION_OPEN[id] ?? true; },
+  prFoldSection(id, cx) {
+    setShared(SECTIONS, { ...(shared(SECTIONS) ?? {}), [id]: !this.prSectionOpen(id) });
+    this.pr.noteKey = `sec:${id}`; this.pr.noteReveal = true;
+    cx.notify();
+  },
+
+  prStepFolded(step) { return (shared(STEPS_FOLDED) ?? []).includes(step); },
+  prFoldStep(step, cx) {
+    const now = new Set(shared(STEPS_FOLDED) ?? []);
+    if (now.has(step)) now.delete(step); else now.add(step);
+    setShared(STEPS_FOLDED, [...now]);
+    this.pr.noteKey = `step:${step}`; this.pr.noteReveal = true;
+    cx.notify();
+  },
+
+  // The PR view's notes: the scrolled list (the left column above the files' line).
+  prNotesList(t, mono) {
+    const rows = this.prNoteRows(t, mono);
+    // The keyboard's item (or n N's stop) brought into view, once.
+    if (this.pr.noteReveal) {
+      this.pr.noteReveal = false;
+      const it = (this.noteItems ?? []).find((x) => x.key === this.pr.noteKey);
+      if (it) this.notesScroll.scroll_to_item(it.row);
+    }
+    return v_flex().id("pr-notes").flex_1().min_h(0).px(14).pt(6).pb(14).gap(6).overflow_y_scrollbar().track_scroll(this.notesScroll).children(rows);
+  },
+
+  // The plain graph's notes (lite): the same rows, in the commit's details.
   prNotes(t, mono) {
-    const notes = this.pr.notes ?? {}, th = notes.threads, e = notes.explainer;
-    const head = (text) => div().pt(8).pb(1).text_size(TYPE.hint).font_semibold().text_color(t.muted).child(text);
+    return v_flex().id("pr-notes").gap(6)
+      // Its height as laid out (the panel's width fixes it), for notesHeight; drawn again when it changed.
+      .on_size_change((size, cx) => { const h = size.height / this.unit(); if (Math.abs(h - (this.notesContent ?? 0)) > 1) { this.notesContent = h; cx.notify(); } })
+      .children(this.prNoteRows(t, mono));
+  },
+
+  prNoteRows(t, mono) {
+    const pr = this.pr, notes = pr.notes ?? {}, th = notes.threads, e = notes.explainer, out = [], items = [];
+    const sel = this.zone === "notes" ? pr.noteKey : null;
+    // A row; an item the keyboard reaches is marked while the notes have the keyboard.
+    const add = (el, item = null) => { if (item) items.push({ ...item, row: out.length }); out.push(el); };
+    // A section's heading: a click (or ⏎ ⇥ on it) folds or opens it; folded, `preview` says what's in it in a line.
+    const head = (id, text, preview = null) => {
+      const open = this.prSectionOpen(id), on = sel === `sec:${id}`;
+      add(h_flex().id(`pr-sec-${id}`).pt(6).px(2).gap(6).items_center().rounded(4).cursor_pointer().hover((x) => x.bg(t.hover)).when(on, (x) => x.bg(t.selected ?? t.hover))
+        .on_click((_e, cx) => this.prFoldSection(id, cx))
+        .child(div().flex_none().w(10).text_size(TYPE.hint).text_color(t.dim).child(open ? "▾" : "▸"))
+        .child(div().flex_none().text_size(TYPE.hint).font_semibold().text_color(t.muted).child(text))
+        .when(!open && Boolean(preview), (x) => x.child(div().flex_1().min_w(0).truncate().text_size(TYPE.label).text_color(t.dim).child(preview))),
+      { key: `sec:${id}`, kind: "sec", sec: id });
+      return open;
+    };
+    const descPreview = () => { const b = typeof pr.body === "string" ? descriptionBlocks(pr.body) : []; return b.find((x) => x.kind !== "h")?.text ?? b[0]?.text ?? null; };
+    const quiet = (text) => div().w_full().text_size(TYPE.label).text_color(t.dim).child(text);
     const facts = [
       // As on pr-board's card: not a one-word reason that only names the stage ("draft", shown in the bar), nor
       // pr-flow's "job-… working since" line (the bar's job chip says it).
       // While a fix plan waits for your go: its session's "An agent (session-…) working since" (before pr-flow
       // 0.45.1) isn't so, and "fix plan waiting for your go" (0.45.1) is the plan block's own header: both left out.
       ...(notes.reasons ?? []).filter((x) => /\s/.test(String(x).trim()) && !/\bjob-\d{8}-/.test(x)
-        && !(planOpen(this.pr.plan) && (/\bsession-[0-9a-z]+\b.*\bworking\b/i.test(x) || /^fix plan waiting\b/i.test(x)))),
+        && !(planOpen(pr.plan) && (/\bsession-[0-9a-z]+\b.*\bworking\b/i.test(x) || /^fix plan waiting\b/i.test(x)))),
       th?.unresolved ? `${th.unresolved} open thread${th.unresolved === 1 ? "" : "s"}${th.awaitingReviewer ? `, ${th.awaitingReviewer} waiting on you` : th.awaitingAuthor ? `, ${th.awaitingAuthor} on the author` : ""}` : null,
     ].filter(Boolean);
-    const stale = e?.sha && e.sha !== this.pr.head ? ` (at ${e.sha.slice(0, 8)})` : "";
-    // Most useful first: why it's here, the findings, where to look, then what it changes.
-    return v_flex().id("pr-notes").gap(1)
-      // Its height as laid out (the panel's width fixes it), for notesHeight; drawn again when it changed.
-      .on_size_change((size, cx) => { const h = size.height / this.unit(); if (Math.abs(h - (this.notesContent ?? 0)) > 1) { this.notesContent = h; cx.notify(); } })
-      .when(facts.length > 0, (el) => el.child(div().w_full().text_size(TYPE.label).text_color(t.foreground).child(facts.join(" · "))))
-      .when(Boolean(this.pr.plan), (el) => el.child(this.prPlanPanel(t, mono)))
-      .when(Boolean(this.pr.draft), (el) => el.child(this.prDraftPanel(t, mono)))
-      .child(this.prFindingsList(t, mono))
-      .when(Boolean(this.pr.threads?.length), (el) => el.child(this.prThreadsList(t, mono)))
-      .when(Boolean(this.pr.threadsError), (el) => el.child(div().pt(4).text_size(TYPE.label).text_color(t.dim).child(this.pr.threadsError)))
-      .when(this.prLooks().length > 0, (el) => el.child(head("WHERE TO SPEND YOUR TIME"))
-        .children(this.prLooks().map((l, i) => this.prLookCard(t, mono, l, i))))
-      .when(Boolean(e?.points?.length || e?.text), (el) => el.child(head(`WHAT IT CHANGES${stale}`)).child(this.prChanges(t, e)));
+    const stale = e?.sha && e.sha !== pr.head ? ` (at ${e.sha.slice(0, 8)})` : "";
+    const changes = Boolean(e?.points?.length || e?.text);
+    const looks = this.prLooks(), fs = this.prFindings(), threads = pr.threads ?? [];
+    if (facts.length) add(div().w_full().text_size(TYPE.label).text_color(t.foreground).child(facts.join(" · ")));
+    const description = () => {
+      if (pr.body === undefined || (pr.body === null && !pr.threadsError)) return add(quiet("Reading the description…"));
+      if (pr.body === null) return add(quiet("Couldn't read the description (gh api)."));
+      const blocks = descriptionBlocks(pr.body);
+      if (!blocks.length) return add(quiet("The author wrote no description."));
+      add(this.prDescription(t, mono, blocks));
+    };
+    const threadRows = () => {
+      threads.forEach((x, i) => add(this.prThreadCard(t, mono, x, i), { key: `t:${i}`, kind: "t", i }));
+      const done = pr.resolvedThreads ?? [], open = Boolean(pr.showResolved);
+      if (done.length) {
+        add(div().id("pr-resolved").pt(2).text_size(TYPE.hint).font_semibold().text_color(t.dim).cursor_pointer().hover((h) => h.text_color(t.foreground))
+          .on_click((_e, cx) => { pr.showResolved = !open; cx.notify(); }).child(`RESOLVED ${done.length} ${open ? "▾" : "▸"}`));
+        if (open) done.forEach((x, i) => add(this.prResolvedRow(t, mono, x, i)));
+      }
+      if (pr.threadsError) add(quiet(pr.threadsError));
+    };
+    if (!this.prStepped()) {
+      // Your own PR (and the plain graph's notes): the description, the fix plan, the draft, the findings (those
+      // the plan takes up still listed, with its verdict), threads, places, what it changes.
+      if (this.prMode() && head("description", "DESCRIPTION", descPreview())) description();
+      if (pr.plan) add(this.prPlanPanel(t, mono), { key: "plan", kind: "plan" });
+      if (pr.draft) add(this.prDraftPanel(t, mono), { key: "draft", kind: "draft" });
+      this.prFindingRows(t, mono, add, quiet, head);
+      if ((threads.length || pr.resolvedThreads?.length) && head("threads", `OPEN THREADS ${threads.length} · ⇧R resolves the one reached`)) threadRows();
+      if (looks.length && head("looks", "WHERE TO SPEND YOUR TIME")) looks.forEach((l, i) => add(this.prLookCard(t, mono, l, i), { key: `l:${i}`, kind: "l", i }));
+      if (changes && head("changes", `WHAT IT CHANGES${stale}`)) add(this.prChanges(t, e));
+      this.noteItems = items;
+      return out;
+    }
+    // A colleague's PR: the step line, then the four steps.
+    const now = this.prStepNow();
+    add(this.prStepLine(t, now));
+    const step = (id, n, title, sub) => {
+      const folded = this.prStepFolded(id), on = sel === `step:${id}`;
+      add(h_flex().id(`pr-step-${id}`).mt(8).px(6).py(3).gap(8).items_center().rounded(5).cursor_pointer()
+        .border_b(1).border_color(id === now ? t.accent : t.border).when(on, (x) => x.bg(t.selected ?? t.hover)).hover((x) => x.bg(t.hover))
+        .on_click((_e, cx) => this.prFoldStep(id, cx))
+        .child(div().flex_none().w(10).text_size(TYPE.label).text_color(t.dim).child(folded ? "▸" : "▾"))
+        .child(div().flex_none().text_size(TYPE.label).font_semibold().text_color(id === now ? t.accent : t.foreground).child(`${n}  ${title}`))
+        .child(div().flex_1().min_w(0).truncate().text_size(TYPE.label).text_color(t.dim).child(sub))
+        .when(id === now, (x) => x.child(div().flex_none().text_size(TYPE.hint).text_color(t.accent).child("you're here"))),
+      { key: `step:${id}`, kind: "step", step: id });
+      return !folded;
+    };
+    // 1 Understand: what the author says, then what pr-flow read it to change.
+    if (step("understand", 1, "Understand", "the description · what it changes")) {
+      if (head("description", "DESCRIPTION", descPreview())) description();
+      if (changes && head("changes", `WHAT IT CHANGES${stale}`)) add(this.prChanges(t, e));
+    }
+    // 2 Read: each place to look, with the findings on it; findings on no place after them.
+    const under = new Map(), placed = new Set();
+    looks.forEach((l, li) => fs.forEach((f, fi) => {
+      if (placed.has(fi) || f.path !== l.path || !f.line || !l.line) return;
+      const lo = l.line, hi = l.end_line ?? l.line, flo = f.line, fhi = f.end_line ?? f.line;
+      if (flo <= hi && fhi >= lo) { placed.add(fi); under.set(li, [...(under.get(li) ?? []), fi]); }
+    }));
+    const sub = [looks.length ? count(looks.length, "place") : null, fs.length ? count(fs.length, "finding") : null].filter(Boolean).join(" · ") || "nothing pr-flow points at";
+    if (step("read", 2, "Read", `${sub}${fs.length + looks.length ? " · n N in file order" : ""}`)) {
+      if (!looks.length && !fs.length) add(quiet(pr.findings.length ? "The findings are in the fix plan (Decide)." : "pr-flow points at nothing in particular: read the diff file by file (j k)."));
+      looks.forEach((l, i) => {
+        add(this.prLookCard(t, mono, l, i), { key: `l:${i}`, kind: "l", i });
+        // Under its place: the place said once (its link left out of the card when it's the same lines).
+        for (const fi of under.get(i) ?? []) add(div().pl(14).child(this.prFindingCard(t, mono, fs[fi], fi, fs[fi].line === l.line && (fs[fi].end_line ?? fs[fi].line) === (l.end_line ?? l.line))), { key: `f:${fi}`, kind: "f", i: fi });
+      });
+      const rest = fs.map((f, i) => i).filter((i) => !placed.has(i));
+      if (!rest.length || !looks.length || head("unplaced", `FINDINGS ON NO PLACE ABOVE ${rest.length}`)) rest.forEach((i) => add(this.prFindingCard(t, mono, fs[i], i), { key: `f:${i}`, kind: "f", i }));
+    }
+    // 3 Decide: what others said (open threads) and a fix plan, if one is under way.
+    const dsub = [threads.length ? count(threads.length, "open thread") : "no open threads", pr.plan ? "a fix plan" : null].filter(Boolean).join(" · ");
+    if (step("decide", 3, "Decide", dsub)) {
+      if (pr.plan) add(this.prPlanPanel(t, mono), { key: "plan", kind: "plan" });
+      threadRows();
+      if (!threads.length && !pr.plan) add(quiet("Nothing open from others. The bar's verbs decide: approve, hand back, or post your comments."));
+    }
+    // 4 Send: your draft review; post, approve or copy it from the bar.
+    if (step("send", 4, "Send", pr.draft ? `your draft ${versionLabel(this.prDraftShown() ?? pr.draft)}` : "no draft yet")) {
+      if (pr.draft) add(this.prDraftPanel(t, mono), { key: "draft", kind: "draft" });
+      else add(quiet("No draft yet: pr-flow writes one from the findings when a review ends. The bar's verbs post or approve without one."));
+    }
+    this.noteItems = items;
+    return out;
+  },
+
+  // The steps in one line at the top: where you are, each a click (or { }) away.
+  prStepLine(t, now) {
+    const steps = [["understand", "Understand"], ["read", "Read"], ["decide", "Decide"], ["send", "Send"]];
+    return h_flex().gap(4).items_center().flex_wrap()
+      .children(steps.flatMap(([id, label], i) => [
+        ...(i ? [div().flex_none().text_size(TYPE.label).text_color(t.dim).child("›")] : []),
+        div().id(`pr-stepline-${id}`).flex_none().px(6).py(1).rounded(4).text_size(TYPE.label).cursor_pointer()
+          .text_color(id === now ? t.accent : t.muted).when(id === now, (e) => e.bg(alpha(t.accent, "1c")).font_semibold()).hover((e) => e.bg(t.hover).text_color(t.foreground))
+          .tooltip(tipText(`${label}: go there ({ } step back and on)`)).on_click((_e, cx) => this.prGotoStep(id, cx)).child(label),
+      ]))
+      .child(div().flex_1())
+      .child(div().flex_none().text_size(TYPE.hint).text_color(t.dim).child("{ } steps"));
+  },
+
+  // To a step's header: the notes take the keyboard there (a folded step stays folded).
+  prGotoStep(id, cx) {
+    this.zone = "notes"; this.pr.noteKey = `step:${id}`; this.pr.noteReveal = true;
+    this.handle.focus(); cx.notify();
+  },
+
+  // The PR's description, as its author wrote it (descriptionBlocks): headings, paragraphs, list items, code.
+  prDescription(t, mono, blocks) {
+    return v_flex().w_full().gap(5).children(blocks.map((b) => (b.kind === "h"
+      ? div().w_full().pt(3).text_size(TYPE.meta).font_semibold().text_color(t.foreground).child(b.text)
+      : b.kind === "li" ? h_flex().w_full().gap(6).items_start().pl(b.depth * 14)
+        .child(div().flex_none().text_size(TYPE.meta).text_color(t.dim).child(/^[☐☑]/.test(b.text) ? "" : "•"))
+        .child(div().flex_1().min_w(0).text_size(TYPE.meta).line_height(1.45).text_color(t.foreground).child(b.text))
+      : b.kind === "code" ? div().w_full().px(8).py(4).rounded(4).bg(t.background).border_1().border_color(t.border).font_family(mono).text_size(TYPE.label).text_color(t.muted)
+        .children(b.text.split("\n").map((l) => div().truncate().child(l || " ")))
+      : div().w_full().text_size(TYPE.meta).line_height(1.5).text_color(t.foreground).child(b.text))));
   },
 
   // What the PR changes, all of it shown: pr-flow's points as a list (a dot, the lead in bold, its text below
@@ -345,6 +551,7 @@ export const PrMethods = {
   // Another PR asked for while this view is open (openPrView): show it here. And a line asked for before the
   // review switched to the whole PR: there, once its files are read.
   prFollow(cx) {
+    this.prTakeAnswer(cx);
     this.prAttach(cx);
     this.prShape();
     this.prLoadCode(cx);
@@ -583,12 +790,6 @@ export const PrMethods = {
   prBar(t, mono) {
     const pr = this.pr, r = this.prRow(), k = parseKey(pr.key), rec = r?.rec ?? {};
     const verbs = lastQueue()?.data?.verbs ?? {}, jobs = this.prJobs();
-    if (pr.confirm) {
-      return h_flex().h(40).flex_none().px(14).gap(10).items_center().bg(t.raised).border_b(1).border_color(t.border)
-        .child(div().flex_1().min_w(0).truncate().text_size(TYPE.meta).child(pr.confirm.text))
-        .child(this.prButton("pr-yes", `${pr.confirm.label ?? pr.confirm.verb} ⏎`, true, (_e, cx) => this.prConfirmed(cx), t))
-        .child(this.prButton("pr-no", "cancel esc", false, (_e, cx) => { pr.confirm = null; cx.notify(); }, t));
-    }
     // Where it stands, in the pane's words: the action when it's your move, else on whom it waits.
     const [grp, what] = r ? moveOf(r) : [null, ""], needs = grp === "you", problem = r ? nextStep(r).problem : false, job = r ? jobFor(jobs, r) : null;
     const stage = grp === "you" ? what.toLowerCase() : grp === "waiting" ? `waiting on ${what}` : grp ?? "";
@@ -613,13 +814,50 @@ export const PrMethods = {
       // Only what's possible now, as the pane's card offers it: the next step first (dimmed when it can't run now, its
       // tooltip says why), then the alternatives that can run, in pr-flow's words with its view model; the verb the
       // last job ran, done, says "again" (Self-check again).
-      .when(Boolean(r), (e) => { const a = actionsFor(r), last = detailJob(jobs, r);
-        return e.children([a.main, ...a.also.filter((v) => !verbPlan(r, v, verbs).disabled)].filter(Boolean).map((v, i) => {
+      .child(verbWord(t, { id: "pr-tab", label: prTab(pr.key) ? "tab ↗" : "tab", key: "t", lower: false, tip: "Its agent tab: agent actions run there (t)", size: TYPE.label,
+        go: () => { if (!showPrTab(pr.key)) notify({ title: `${tabName(pr.key)} has no agent tab yet`, body: "An agent's action (review, fix, …) opens one.", level: "info", timeout: 4000 }); } }))
+      .child(verbWord(t, { id: "pr-gh", label: "GitHub ↗", lower: false, tip: r?.url ?? "", size: TYPE.label, go: (_e, cx) => this.prVerb("open", cx) }));
+  },
+
+  // The PR's verbs, in the toolbar's row under the bar (the bar keeps what the PR is and where it stands).
+  prVerbsRow(t) {
+    // pr-board's actions row (lib/prrows.js verbButton): the next step's verb accented, the alternatives that can
+    // run now, housekeeping as quiet words; each with pr-board's key, here with ⌥ (plain letters are the graph's).
+    // The verb the last job ran, done, says "again" (Self-check again); one that asks first ends in "…".
+    const r = this.prRow(), verbs = lastQueue()?.data?.verbs ?? {}, jobs = this.prJobs();
+    return h_flex().flex_none().gap(6).items_center().when(Boolean(r), (e) => { const a = this.prActions(r), last = detailJob(jobs, r);
+        const key = (v) => (VERB_KEYS[v] ? `⌥${keyLabel(VERB_KEYS[v]).toUpperCase()}` : null);
+        const tip = (v, p) => `${verbs[v]?.help ?? v}${p.disabled ? `\nNot now: ${p.disabled}` : ""}`;
+        return e.children([a.main, ...a.also].filter(Boolean).map((v, i) => {
           const p = verbPlan(r, v, verbs), again = last?.state === "done" && last.verb === v;
-          return this.prButton(`pr-v-${v}`, again ? `${p.label} again` : p.label, i === 0 && !p.disabled, (_e, cx) => this.prVerb(v, cx), t, `${verbs[v]?.help ?? v}${p.disabled ? `\nNot now: ${p.disabled}` : ""}`).when(Boolean(p.disabled), (x) => x.opacity(0.5));
-        })); })
-      .child(this.prButton("pr-tab", prTab(pr.key) ? "tab ↗" : "tab", Boolean(r) && agentWaits(r), () => { if (!showPrTab(pr.key)) notify({ title: `${tabName(pr.key)} has no agent tab yet`, body: "An agent's action (review, fix, …) opens one.", level: "info", timeout: 4000 }); }, t, "Its agent tab: agent actions run there (t)"))
-      .child(this.prButton("pr-gh", "GitHub ↗", false, (_e, cx) => this.prVerb("open", cx), t, r?.url));
+          return verbButton(t, { id: `pr-v-${v}`, label: asks(again ? `${p.label} again` : p.label, p.confirm), key: key(v), primary: v === a.main && !p.disabled, disabled: Boolean(p.disabled), tip: tip(v, p), go: (_e, cx) => this.prVerb(v, cx), size: TYPE.label });
+        })).children(a.keep.map((v) => { const p = verbPlan(r, v, verbs);
+          return verbWord(t, { id: `pr-v-${v}`, label: asks(p.label, p.confirm), key: key(v), tip: tip(v, p), go: (_e, cx) => this.prVerb(v, cx), size: TYPE.label }); })); });
+  },
+
+  // The verbs the bar offers (actionsFor, as pr-board's card): those that can't run now left out but the next
+  // step's own; with a stored draft, rewording stays on the draft's card, each verb in one place.
+  prActions(r) {
+    const verbs = lastQueue()?.data?.verbs ?? {}, a = actionsFor(r), ok = (v) => v && !(this.pr?.draft && DRAFT_ONLY.has(v));
+    const out = { main: ok(a.main) ? a.main : null, also: a.also.filter((v) => ok(v) && !verbPlan(r, v, verbs).disabled), keep: a.keep.filter((v) => ok(v) && !verbPlan(r, v, verbs).disabled) };
+    // A stored draft is always sendable from the bar (its card no longer has the buttons).
+    if (this.pr?.draft) for (const v of ["post", "copy"]) if (![out.main, ...out.also, ...out.keep].includes(v)) out.also.push(v);
+    return out;
+  },
+
+  // Does the bar offer the verb now?
+  prBarOffers(v) { const r = this.prRow(); if (!r) return false; const a = this.prActions(r); return [a.main, ...a.also, ...a.keep].includes(v); },
+
+  // ⌥ + a verb's pr-board key (VERB_KEYS): that verb, when the bar offers it; one it doesn't offer now says so.
+  prVerbKey(k, cx) {
+    const r = this.prRow();
+    if (!r || !k.startsWith("alt-")) return false;
+    const keyed = Object.keys(VERB_KEYS).filter((v) => VERB_KEYS[v] === k.slice(4));
+    if (!keyed.length) return false;
+    const a = this.prActions(r), can = [a.main, ...a.also, ...a.keep].filter(Boolean), v = keyed.find((x) => can.includes(x));
+    if (v) this.prVerb(v, cx);
+    else notify({ title: `${keyed.join(" / ")}: not offered now`, body: `${tabName(this.pr.key)} offers ${can.join(", ") || "nothing"} at this stage.`, level: "info", timeout: 4000 });
+    return true;
   },
 
   prButton(id, label, primary, go, t, tip) {
@@ -637,13 +875,12 @@ export const PrMethods = {
     if (pr.draft && verb === "post") return this.prDraftAsk("post", cx);
     if (pr.draft && verb === "copy") return this.prDraftCopy(cx);
     if (pr.draft && verb === "discard") return this.prDraftAsk("discard", cx);
+    // Approve with a stored draft: the draft goes with it (the question says so), as its card's "Approve with it" did.
+    if (pr.draft && verb === "approve" && pr.dActions?.some((x) => x.verb === "approve" && !x.disabled_reason)) return this.prDraftAsk("approve", cx);
     const plan = verbPlan(r ?? { key: pr.key, short: tabName(pr.key) }, verb, lastQueue()?.data?.verbs), kind = plan.kind;
     if (plan.disabled) { notify({ title: `${plan.label}: not now`, body: plan.disabled, level: "info", timeout: 5000 }); return; }
-    if (plan.confirm && pr.confirm?.verb !== verb) {
-      pr.confirm = { verb, text: plan.confirm };
-      cx.notify(); return;
-    }
-    pr.confirm = null;
+    if (plan.confirm && !(pr.asked?.yes && pr.asked.verb === verb)) { this.prAsk(askFor(verb, plan, tabName(pr.key)), { verb }); return; }
+    pr.asked = null;
     cx.spawn(async (cx) => {
       const res = await doVerb(verb, pr.key, { url: r?.url, kind, head: plan.head }); // a merge: pr-flow checks again at that head
       notify({ title: res.ok ? res.message : `${verb} ${tabName(pr.key)}: ${res.status ?? "failed"}`, body: res.ok ? "" : res.message, level: res.ok ? "success" : "error", timeout: res.ok ? 5000 : 12000 });
@@ -653,12 +890,15 @@ export const PrMethods = {
     cx.notify();
   },
 
-  // The bar's yes: the question's own action (the draft's), else the verb asked about.
-  prConfirmed(cx) {
-    const c = this.pr?.confirm;
-    if (!c) return;
-    if (c.go) { this.pr.confirm = null; c.go(cx); cx.notify(); return; }
-    this.prVerb(c.verb, cx);
+  // Asks in git-graph's dialog (lib/confirm.js), as every outward action does; on yes, `go` runs (else the verb).
+  prAsk(q, extra) { this.pr.asked = { id: askConfirm(q), ...extra }; },
+
+  // From render: the question answered yes runs what it asked about, once.
+  prTakeAnswer(cx) {
+    const a = this.pr?.asked;
+    if (!a || a.yes || !answered(a)) return;
+    a.yes = true;
+    cx.timer.after(0, (cx) => { if (this.pr?.asked !== a) return; if (a.go) { this.pr.asked = null; a.go(cx); } else this.prVerb(a.verb, cx); cx.notify(); });
   },
 
   // ---------- the comment draft (pr-flow 0.33.0, capability `draft`): its summary in the notes, each comment on
@@ -716,7 +956,7 @@ export const PrMethods = {
     if (!c) return;
     this.pr.dAt = i; this.pr.fAt = -1; this.pr.lAt = -1; this.pr.tAt = -1; this.pr.pAt = -1;
     this.pr.range = c.side === "LEFT" ? null : { path: c.path, from: c.line, to: c.end ?? c.line, draft: true };
-    this.prRenote();
+    this.prRenote(); this.prNoteFollow("draft");
     this.prGo(c.path, c.line, cx, viewer);
   },
 
@@ -728,10 +968,10 @@ export const PrMethods = {
     const a = pr.dActions?.find((x) => x.verb === verb), short = tabName(pr.key), n = s.text?.comments?.length ?? 0;
     if (a?.disabled_reason) { notify({ title: `${a.label ?? verb}: not now`, body: a.disabled_reason, level: "info", timeout: 5000 }); return; }
     const what = `draft ${versionLabel(s)}: the summary and ${n} comment${n === 1 ? "" : "s"}, as shown`;
-    const text = verb === "post" ? `${a?.confirm ?? `Post your comments on ${short} to GitHub?`} (${what})`
-      : verb === "approve" ? `${a?.confirm ?? `Approve ${short} on GitHub?`} With ${what}, as the approval.`
-      : `Discard the draft on ${short}? Its versions stay in pr-flow's files; the PR goes back to its findings.`;
-    pr.confirm = { verb, label: verb === "approve" ? "approve with it" : verb, text, go: (cx) => this.prDraftRun(verb, s.v, cx) };
+    const q = verb === "post" ? { title: `Post your review on ${short}`, text: `${a?.confirm ?? `Post your comments on ${short} to GitHub?`} (${what})`, yes: "Post" }
+      : verb === "approve" ? { title: `Approve ${short}`, text: `${a?.confirm ?? `Approve ${short} on GitHub?`} With ${what}, as the approval.`, yes: "Approve" }
+      : { title: `Discard the draft on ${short}`, text: "Its versions stay in pr-flow's files; the PR goes back to its findings.", yes: "Discard", danger: true };
+    this.prAsk(q, { verb, go: (cx) => this.prDraftRun(verb, s.v, cx) });
     cx.notify();
   },
 
@@ -741,7 +981,7 @@ export const PrMethods = {
     pr.dBusy = verb; cx.notify();
     cx.spawn(async (cx) => {
       let res;
-      if (verb === "discard") { const r = (await act(`discard ${short}`))[0] ?? {}; res = { ok: r.status === "done", message: String(r.message ?? r.status ?? "pr-flow said nothing").split("\n")[0] }; }
+      if (verb === "discard") { const r = (await act(`discard ${pr.key}`))[0] ?? {}; res = { ok: r.status === "done", message: String(r.message ?? r.status ?? "pr-flow said nothing").split("\n")[0] }; }
       else res = await draftCommand(verb, pr.key, v);
       pr.dBusy = null;
       notify({ title: res.ok ? `${verb === "discard" ? "Discarded the draft on" : verb === "post" ? `Posted draft v${v} on` : `Approved with draft v${v}:`} ${short}` : `${verb} ${short}: failed`, body: res.message, level: res.ok ? "success" : "error", timeout: res.ok ? 6000 : 12000 });
@@ -858,14 +1098,12 @@ export const PrMethods = {
       .when(Boolean(s.text?.body), (e) => e.child(div().w_full().text_size(TYPE.meta).line_height(1.45).text_color(t.foreground).child(s.text.body)))
       .when(Boolean(s.text) && !s.current, (e) => e.child(div().text_size(TYPE.hint).text_color(t.muted).child(`An older version: post and copy send it as shown; shorter, softer and more reword v${pr.draft.v}, the current one.`)))
       .children(comments.map((x, i) => this.prDraftCard(t, mono, x, i)))
+      // Post, approve and copy are the bar's (one place for each verb): they send the version shown here.
+      .child(div().w_full().text_size(TYPE.hint).text_color(t.dim).child(`Post${approve ? ", Approve" : ""} or Copy in the bar above send ${versionLabel(s)}, as shown here.`))
       .child(h_flex().pt(2).gap(5).flex_wrap()
-        .child(btn("post", "Post…", "Post this version to GitHub as your review (asks first; ⌘⏎)", (cx) => this.prDraftAsk("post", cx), true))
-        .when(Boolean(approve), (e) => e.child(btn("approve", "Approve with it…", "Approve on GitHub with this version as the review (asks first)", (cx) => this.prDraftAsk("approve", cx))))
-        .child(btn("copy", "Copy", "This version as text on the clipboard (y); pr-flow counts it as handed over", (cx) => this.prDraftCopy(cx)))
-        .child(div().w(4))
         .children(TONES.map(([tone, tip]) => btn(tone, tone[0].toUpperCase() + tone.slice(1), `${tip}: a new version of v${pr.draft.v}, in the background`, (cx) => this.prDraftReword(tone, cx))))
         .child(btn("session", "Reword in its tab ↗", "Say in your own words how to change it: the PR's agent tab, on pr-flow's post flow (it posts only when you say so)", (cx) => this.prDraftSession(cx)))
-        .when(Boolean(pr.dActions?.some((x) => x.verb === "discard")), (e) => e.child(btn("discard", "Discard…", "Drop the draft (asks first); pr-flow keeps its versions' files", (cx) => this.prDraftAsk("discard", cx)))));
+        .when(Boolean(pr.dActions?.some((x) => x.verb === "discard")) && !this.prBarOffers("discard"), (e) => e.child(btn("discard", "Discard…", "Drop the draft (asks first); pr-flow keeps its versions' files", (cx) => this.prDraftAsk("discard", cx)))));
   },
 
   // A draft comment: Draft, its finding and place (which go to its line); its text, whole when reached or not in the diff.
@@ -911,7 +1149,7 @@ export const PrMethods = {
     this.pr.pAt = i; this.pr.fAt = -1; this.pr.lAt = -1; this.pr.tAt = -1; this.pr.dAt = -1;
     if (this.pr.planRow !== x.id) this.pr.planRow = null;
     this.pr.range = x.path ? { path: x.path, from: x.line, to: x.end_line ?? x.line } : null;
-    this.prRenote();
+    this.prRenote(); this.prNoteFollow((this.noteItems ?? []).some((y) => y.key === `p:${i}`) ? `p:${i}` : "plan");
     this.prGo(x.path, x.line, cx, viewer);
   },
 
@@ -961,10 +1199,16 @@ export const PrMethods = {
 
   // ⌘⏎ or Go: types go. Pressing it is the yes: the go line it answers is right above it, and a plan from an older
   // head says so on the button (Go anyway: head moved).
-  prPlanGo(cx) {
+  prPlanGo(cx, asked = false) {
     const pr = this.pr, p = pr?.plan;
     if (!planOpen(p)) return;
     if (pr.planSent) { notify({ title: "Waiting for the session", body: `“${pr.planSent.words}” isn't in the plan shown yet: go once its new version is here.`, level: "info", timeout: 5000 }); return; }
+    // Planned at an older head: asked first (the plan may not fit the code any more); otherwise the press is the yes.
+    if (this.prPlanMoved() && !asked) {
+      this.prAsk({ title: `Go on ${tabName(pr.key)}'s fix plan`, text: `It was planned at ${String(p.sha ?? "?").slice(0, 8)}; the PR's head has moved since. Type “${this.prGoWords()}” into the session anyway?`, yes: "Go anyway" },
+        { verb: "go", go: (cx) => this.prPlanGo(cx, true) });
+      return;
+    }
     this.prPlanSend(this.prGoWords(), cx); // without a session, says why it can't
   },
 
@@ -1071,6 +1315,7 @@ export const PrMethods = {
     const fix = whole && x.verdict === "fix" && x.kind === "finding" && (live || ["open", "partial"].includes(o?.status)) ? (pr.view?.findings ?? pr.findings ?? []).find((f) => f.id === x.id)?.fix : null;
     const proof = x.verdict !== "fix" ? null : o?.proven ? ["PROVED", o.proven, t.ansi2] : live && x.proof ? ["WILL PROVE", x.proof, t.muted] : null;
     const shown = live || here, faded = !live && o?.status === "fixed" && !here;
+    const ft = x.kind === "finding" ? pr.findings.find((f) => f.id === x.id)?.title ?? null : null, ftitle = ft && ft.trim() !== String(x.text ?? "").trim() ? ft : null;
     const label = (word, color, text) => h_flex().gap(6).items_start()
       .child(div().flex_none().w(64).pt(1).text_size(TYPE.hint).font_semibold().text_color(color).child(word))
       .child(div().flex_1().min_w(0).text_size(TYPE.label).text_color(t.muted).child(text));
@@ -1082,6 +1327,8 @@ export const PrMethods = {
           .on_click((_e, cx) => { cx.stop_propagation(); this.prPlanPick(x.id, cx); }).child(picked ? "☑" : "☐")))
         .when(!live, (e) => e.child(div().flex_none().pt(1).px(5).rounded(4).text_size(TYPE.hint).font_semibold().text_color(vc).bg(alpha(vc, "18")).child(chip.text)))
         .child(div().flex_1().min_w(0).text_size(TYPE.meta).text_color(x.verdict === "skip" || faded ? t.muted : t.foreground).child(x.text ?? "")))
+      // The finding it takes up, by its own title (the point above is the plan's words for it).
+      .when(Boolean(ftitle), (e) => e.child(div().w_full().pl(2).text_size(TYPE.label).text_color(t.dim).child(`${x.id}: ${ftitle}`)))
       .when(shown, (e) => e.child(h_flex().gap(6).items_center().flex_wrap()
         .when(live, (e) => e.child(div().id(`pr-plan-v-${x.id}`).flex_none().px(5).rounded(4).text_size(TYPE.hint).font_semibold().text_color(vc).bg(alpha(vc, row ? "33" : "18"))
           .when(open, (e) => e.cursor_pointer().tooltip(tipText("Change its verdict (⏎ on the item)")).on_click((_e, cx) => { cx.stop_propagation(); this.prPlanRow(x.id, cx); }))
@@ -1171,18 +1418,37 @@ export const PrMethods = {
   // A dropped plan takes up nothing: its findings are listed again.
   prPlanFindingIds() { return new Set((this.pr?.plan?.state === "dropped" ? [] : this.pr?.plan?.items ?? []).filter((x) => x.kind === "finding").map((x) => x.id)); },
 
-  prFindingsList(t, mono) {
-    const fs = this.prFindings(), planned = this.pr.findings.length - fs.length;
-    if (!fs.length) return planned || this.prPlanFindingIds().size ? div() : div().pt(4).text_size(TYPE.label).text_color(t.dim).child("No open findings from pr-flow.");
-    return v_flex().pt(6).gap(6)
-      .child(div().pt(2).text_size(TYPE.hint).font_semibold().text_color(t.muted).child(`FINDINGS ${fs.length}${planned ? " not in the fix plan" : ""} · n N go through them and the places below`))
-      .children(fs.map((f, i) => this.prFindingCard(t, mono, f, i)));
+  // The findings as rows (your own PR, the plain graph): those the fix plan takes up stay listed, one line each with
+  // the plan's verdict (a click goes to the plan's item), then the rest as cards.
+  prFindingRows(t, mono, add, quiet, head) {
+    const fs = this.prFindings(), ids = this.prPlanFindingIds(), items = this.pr.plan?.items ?? [];
+    const planned = this.pr.findings.filter((f) => ids.has(f.id));
+    if (!fs.length && !planned.length) { add(quiet("No open findings from pr-flow.")); return; }
+    if (!head("findings", `FINDINGS ${fs.length + planned.length} · n N go through them and the places below`)) return;
+    planned.forEach((f) => {
+      const pi = items.findIndex((x) => x.id === f.id), x = items[pi], c = sevColor(t, f.severity);
+      add(h_flex().id(`pr-fp-${f.id}`).px(8).py(4).gap(6).items_center().rounded(6).border_l(2).border_color(alpha(c, "88")).bg(alpha(t.foreground, "05")).cursor_pointer().hover((e) => e.bg(t.hover))
+        .tooltip(tipText("In the fix plan: its item says what happens to it")).on_click((_e, cx) => this.gotoPlan(pi, cx))
+        .child(div().flex_none().font_family(mono).text_size(TYPE.label).text_color(t.muted).child(f.id))
+        .child(div().flex_1().min_w(0).truncate().text_size(TYPE.meta).text_color(t.muted).child(f.title ?? ""))
+        .child(div().flex_none().px(5).rounded(4).bg(alpha(planColor(t), "22")).text_size(TYPE.hint).font_semibold().text_color(planColor(t)).child(`→ plan: ${x?.verdict ?? "?"}`)),
+      { key: `p:${pi}`, kind: "p", i: pi });
+    });
+    fs.forEach((f, i) => add(this.prFindingCard(t, mono, f, i), { key: `f:${i}`, kind: "f", i }));
+  },
+
+  // What becomes of a finding in your draft review: the comment it's in, or left out. null without a draft.
+  prFindingFate(f) {
+    if (!this.pr.draft) return null;
+    const cs = this.prDraftComments(), at = cs.findIndex((c) => c.finding === f.id);
+    return at >= 0 ? { text: `draft comment ${at + 1}`, at } : { text: "not in your draft", at: -1 };
   },
 
   // A finding: a line with its severity, id and place (which goes there); its title, whole; opened (a click, or
   // reached with n N): how to fix it and the code at its line.
-  prFindingCard(t, mono, f, i) {
+  prFindingCard(t, mono, f, i, samePlace = false) {
     // Opened (or reached) on a line of the diff: the diff's note has the fix, beside the code; elsewhere the card.
+    const fate = this.prFindingFate(f);
     const id = `pr-f-${f.id}`, open = this.pr.opened?.has(id) || i === this.pr.fAt, c = sevColor(t, f.severity), whole = open && !this.prInDiff(f.path, f.line);
     return v_flex().id(id).px(8).py(6).gap(4).rounded(6).border_l(2).border_color(c).cursor_pointer()
       .bg(i === this.pr.fAt ? t.hover : alpha(t.foreground, "08")).hover((e) => e.bg(t.hover))
@@ -1196,8 +1462,13 @@ export const PrMethods = {
       .child(h_flex().gap(6).items_center()
         .child(div().flex_none().px(5).rounded(4).bg(alpha(c, "22")).text_size(TYPE.hint).font_semibold().text_color(c).child(f.severity ?? "?"))
         .child(div().flex_none().font_family(mono).text_size(TYPE.label).text_color(t.muted).child(f.id))
-        .child(this.prPlace(t, mono, f.path, f.line, f.end_line, (cx) => this.gotoFinding(i, cx, true)))
-        .child(div().flex_1()))
+        .when(!samePlace, (e) => e.child(this.prPlace(t, mono, f.path, f.line, f.end_line, (cx) => this.gotoFinding(i, cx, true))))
+        .child(div().flex_1())
+        // Its fate in your draft (Send): the comment it became (a click goes there), or left out.
+        .when(Boolean(fate), (e) => e.child(div().id(`pr-fate-${f.id}`).flex_none().px(5).rounded(4).text_size(TYPE.hint)
+          .text_color(fate.at >= 0 ? draftColor(t) : t.dim).bg(alpha(fate.at >= 0 ? draftColor(t) : t.dim, "18"))
+          .when(fate.at >= 0, (x) => x.cursor_pointer().on_click((_e, cx) => { cx.stop_propagation(); this.gotoDraft(fate.at, cx); }))
+          .child(fate.text))))
       .child(div().w_full().text_size(TYPE.meta).text_color(t.foreground).child(f.title ?? ""))
       .when(whole && Boolean(f.fix), (e) => e.child(h_flex().gap(6).items_start()
         .child(div().flex_none().pt(1).text_size(TYPE.hint).font_semibold().text_color(t.ansi2).child("FIX"))
@@ -1279,7 +1550,7 @@ export const PrMethods = {
         if (show.stdout.includes("\0")) { pr.code.set(path, { error: "A binary file." }); return; }
         pr.code.set(path, { lines: show.stdout.replace(/\t/g, "  ").split("\n"), changed: changedLines(diff?.stdout ?? "") });
       }));
-      if (this.pr === pr) cx.notify();
+      if (this.pr === pr) { if (paths.includes(this.diff?.path)) this.prRenote(); cx.notify(); } // a range's lines outside the diff
     });
   },
 
@@ -1304,6 +1575,7 @@ export const PrMethods = {
     this.pr.fAt = i; this.pr.lAt = -1; this.pr.tAt = -1; this.pr.dAt = -1; this.pr.pAt = -1;
     this.pr.range = { path: f.path, from: f.line, to: f.end_line ?? f.line };
     this.prRenote(); // the one reached unfolds
+    this.prNoteFollow(`f:${i}`);
     this.prGo(f.path, f.line, cx, viewer);
   },
 
@@ -1313,7 +1585,7 @@ export const PrMethods = {
     if (!l) return;
     this.pr.lAt = i; this.pr.fAt = -1; this.pr.tAt = -1; this.pr.dAt = -1; this.pr.pAt = -1;
     this.pr.range = { path: l.path, from: l.line, to: l.end_line ?? l.line };
-    this.prRenote();
+    this.prRenote(); this.prNoteFollow(`l:${i}`);
     this.prGo(l.path, l.line, cx, viewer);
   },
 
@@ -1323,7 +1595,7 @@ export const PrMethods = {
     if (!x) return;
     this.pr.tAt = i; this.pr.fAt = -1; this.pr.lAt = -1; this.pr.dAt = -1; this.pr.pAt = -1;
     this.pr.range = { path: x.path, from: x.line, to: x.line };
-    this.prRenote();
+    this.prRenote(); this.prNoteFollow(`t:${i}`);
     this.prGo(x.path, x.line, cx, viewer);
   },
 
@@ -1340,23 +1612,13 @@ export const PrMethods = {
       if (this.pr !== pr) return;
       const got = data ? reviewThreads(data) : { open: [], resolved: [] };
       pr.threads = got.open; pr.resolvedThreads = got.resolved;
+      // The PR's description, as its author wrote it (read in the same query).
+      pr.body = data ? String(data?.data?.repository?.pullRequest?.body ?? "") : null;
       if (!data) pr.threadsError = "Couldn't read the review threads (gh api).";
       this.prRenote(); cx.notify();
     });
   },
 
-  prThreadsList(t, mono) {
-    const xs = this.pr.threads ?? [], done = this.pr.resolvedThreads ?? [], open = Boolean(this.pr.showResolved);
-    if (!xs.length && !done.length) return null;
-    return v_flex().pt(8).gap(6)
-      .when(xs.length > 0, (e) => e.child(div().text_size(TYPE.hint).font_semibold().text_color(t.muted).child(`OPEN THREADS ${xs.length} · ⇧R resolves the one reached`))
-        .children(xs.map((x, i) => this.prThreadCard(t, mono, x, i))))
-      .when(done.length > 0, (e) => e.child(div().id("pr-resolved").pt(2).text_size(TYPE.hint).font_semibold().text_color(t.dim).cursor_pointer().hover((h) => h.text_color(t.foreground))
-          .on_click((_e, cx) => { this.pr.showResolved = !open; cx.notify(); }).child(`RESOLVED ${done.length} ${open ? "▾" : "▸"}`))
-        .when(open, (el) => el.children(done.map((x, i) => this.prResolvedRow(t, mono, x, i)))));
-  },
-
-  // A small button on a card (its click isn't the card's).
   prCardButton(t, id, label, tip, go) {
     return div().id(id).flex_none().px(6).h(20).flex().items_center().rounded(4).border_1().border_color(t.border).text_size(TYPE.hint).text_color(t.foreground)
       .cursor_pointer().hover((e) => e.bg(t.background)).tooltip(tipText(tip)).on_click((_e, cx) => { cx.stop_propagation(); go(cx); }).child(label);
@@ -1496,6 +1758,9 @@ export const PrMethods = {
             severity: "plan", cur: i === this.pr.pAt }; }),
     ];
     if (!notes.length) return rows;
+    // A note on several lines, only some of them in the diff: the others shown too, from the file at the PR's head.
+    const lines = this.pr.code?.get(path)?.lines;
+    for (const n of notes) if (n.side !== "LEFT" && n.line && n.end > n.line) rows = withRange(rows, n.line, n.end, lines);
     const out = [...rows], loose = [];
     const chars = Math.max(40, Math.floor((this.reviewWidth() - this.filesWidth() - 80) / DIFF_CHAR));
     for (const n of notes.sort((a, b) => (b.line ?? 0) - (a.line ?? 0))) {
@@ -1532,9 +1797,21 @@ export const PrMethods = {
 
   // ---------- the graph folded to one line on a straight PR (graphfold): z shows it again (remembered)
 
+  // In the PR view the graph is a line (z opens it, remembered): the notes and the diff get the room.
   prFolded() {
-    return Boolean(this.prMode() && this.pr.straight && this.selected && shared("git-graph.pr-graph-open") !== true);
+    return Boolean(this.prMode() && this.selected && shared("git-graph.pr-graph-open") !== true);
   },
+
+  // The PR view's file list: a line under the notes (e opens it, remembered; closed the first time).
+  prFilesOpen() { return shared("git-graph.pr-files-open") === true; },
+  prToggleFiles(cx) {
+    const open = !this.prFilesOpen();
+    setShared("git-graph.pr-files-open", open);
+    if (!open && this.zone === "files" && this.prMode()) this.zone = "notes";
+    cx.notify();
+  },
+  // Open, its rows up to 45% of the column.
+  prFilesHeight(n) { return Math.round(Math.max(60, Math.min(n * 24 + 8, (this.detailsHeight() - 58) * 0.45))); },
 
   toggleGraphFold(cx) {
     setShared("git-graph.pr-graph-open", shared("git-graph.pr-graph-open") !== true);
@@ -1544,7 +1821,7 @@ export const PrMethods = {
   // The line the graph folds to: which commit is reviewed, and how to step or unfold.
   prFoldLine(t, mono) {
     const pr = this.pr, i = this.index.get(this.selected), c = this.commits[i], n = pr.ahead ?? 0;
-    const what = this.selected === pr.head ? `${count(n, "commit")} on ${pr.headRef ?? "the branch"}, one after another: the whole PR below`
+    const what = this.selected === pr.head ? `${count(n, "commit")} on ${pr.headRef ?? "the branch"}${pr.straight ? ", one after another" : ", with merges"}: the whole PR below`
       : i < n ? `commit ${i + 1} of ${n} · ${c?.hash.slice(0, 8) ?? ""} ${c?.subject ?? ""}`
       : `${c?.hash.slice(0, 8) ?? ""} ${c?.subject ?? ""} · on ${pr.baseRef ?? "the base"}, before the PR`;
     return h_flex().id("pr-fold").h(30).flex_none().px(14).gap(8).items_center().border_b(1).border_color(t.border).cursor_pointer()
@@ -1646,6 +1923,58 @@ export const PrMethods = {
   // ---------- keys
 
   // p the picker, ⇧L the list, n N the reading path, m viewed, ⌘↑ ⌘↓ PRs, t its tab, the bar's ⏎ / Esc while it asks. True when handled.
+  // The keyboard in the notes (zone "notes"), the scheme of the file browser and the beads view: j k (↓ ↑) the
+  // items, { } the steps, ⏎ ⇥ fold a step (open a finding), l → into the diff at the item, h ← up to its step,
+  // space the bar's accented verb, g G first and last. Outside the notes, { } still go to a step.
+  prNotesKey(k, cx) {
+    if (!this.prMode() || !this.prReviewing()) return false;
+    const items = this.noteItems ?? [], pr = this.pr, at = items.findIndex((x) => x.key === pr.noteKey);
+    const steps = items.filter((x) => x.kind === "step");
+    const stepOf = (i) => { for (let j = i; j >= 0; j--) if (items[j]?.kind === "step") return items[j]; return null; };
+    if (k === "{" || k === "shift-[" || k === "}" || k === "shift-]") {
+      if (!steps.length) return false;
+      const d = k === "{" || k === "shift-[" ? -1 : 1, cur = steps.indexOf(stepOf(at < 0 ? 0 : at));
+      const to = steps[cur < 0 ? 0 : Math.max(0, Math.min(steps.length - 1, at >= 0 && items[at].kind !== "step" && d < 0 ? cur : cur + d))];
+      this.prGotoStep(to.step, cx); return true;
+    }
+    if (this.zone !== "notes") return false;
+    const select = (i) => {
+      const it = items[Math.max(0, Math.min(items.length - 1, i))];
+      if (!it) return;
+      pr.noteKey = it.key; pr.noteReveal = true;
+      // A place, finding, thread or plan item: shown in the diff as you go (the keyboard stays here).
+      const go = { f: this.gotoFinding, l: this.gotoLook, t: this.gotoThread, p: this.gotoPlan }[it.kind];
+      if (go) { go.call(this, it.i, cx); this.zone = "notes"; pr.noteKey = it.key; pr.noteReveal = true; }
+    };
+    const it = items[at];
+    if (["j", "down", "ctrl-n"].includes(k)) { select(at + 1); return true; }
+    if (["k", "up", "ctrl-p"].includes(k)) { select(at < 0 ? 0 : at - 1); return true; }
+    if (k === "g") { select(0); return true; }
+    if (k === "shift-g") { select(items.length - 1); return true; }
+    if ((k === "enter" || k === "tab") && it?.kind === "step") { this.prFoldStep(it.step, cx); return true; }
+    if ((k === "enter" || k === "tab") && it?.kind === "sec") { this.prFoldSection(it.sec, cx); return true; }
+    if (k === "enter" && it?.kind === "f") { const id = `pr-f-${this.prFindings()[it.i]?.id}`; this.prToggle(id, Boolean(pr.opened?.has(id))); return true; }
+    if (k === "tab") { this.zone = "files"; return true; } // ⇥ on an item: to the diff and files, as l
+    if (["l", "right"].includes(k)) { if (it && it.kind !== "step") select(at); this.zone = "files"; return true; }
+    // h ←: an open heading folds; a folded section (or an item) goes up to the heading it's under.
+    if (["h", "left"].includes(k)) {
+      if (it?.kind === "step" && !this.prStepFolded(it.step)) { this.prFoldStep(it.step, cx); return true; }
+      if (it?.kind === "sec" && this.prSectionOpen(it.sec)) { this.prFoldSection(it.sec, cx); return true; }
+      let up = null;
+      for (let j = at - 1; j >= 0 && !up; j--) if (items[j].kind === "step" || (items[j].kind === "sec" && it?.kind !== "sec")) up = items[j];
+      if (up) { pr.noteKey = up.key; pr.noteReveal = true; }
+      return true;
+    }
+    if (k === "space") { const r = this.prRow(), a = r ? this.prActions(r) : null; if (a?.main) this.prVerb(a.main, cx); return true; }
+    // ⏎ on a plan item is the plan's (its verdicts); on any other item it shows it, and never reaches the graph,
+    // where ⏎ would close the review.
+    if (k === "enter") { if (it?.kind === "p") return false; if (it) select(at); return true; }
+    return false;
+  },
+
+  // n N and the gotos: the notes follow (their item marked and brought into view).
+  prNoteFollow(key) { if (this.pr) { this.pr.noteKey = key; this.pr.noteReveal = true; } },
+
   prKey(e, cx) {
     if (!this.pr) return false;
     const k = e.keystroke;
@@ -1660,20 +1989,22 @@ export const PrMethods = {
     if (this.prPick) { this.prPickKey(e, cx); return true; } // the picker has the keyboard while it's open
     // The fix plan's text box has the keyboard while it's focused: esc gives it back.
     if (this.planTyping) { if (k === "escape") this.handle.focus(); return true; }
+    // ⌥ + a pr-board verb key: the bar's verb (⌥A approve, ⌥P post…), as on pr-board's card without the ⌥.
+    if (this.prVerbKey(k, cx)) return true;
+    // The notes have the keyboard: their own keys first (j k items, { } steps, l into the diff…).
+    if (this.prNotesKey(k, cx)) return true;
+    // The diff (files zone) in the PR view: esc back to the notes, at the item it came from.
+    if (k === "escape" && this.zone === "files" && this.prMode() && this.prReviewing()) { this.zone = "notes"; this.pr.noteReveal = true; return true; }
     // An item's verdict row (⏎ on a plan item): f w a u s type that verdict into the session; esc closes it.
-    if (this.pr.planRow && !this.pr.confirm) {
+    if (this.pr.planRow) {
       const v = PLAN_VERDICTS.find(([key]) => key === k);
       if (v) { this.prPlanSend(planWords(this.pr.planRow, v[1]), cx, this.pr.planRow); return true; }
       if (k === "escape") { this.pr.planRow = null; return true; }
     }
-    if (this.pr.confirm && (k === "enter" || k === "escape")) {
-      if (k === "enter") this.prConfirmed(cx); else { this.pr.confirm = null; cx.notify(); }
-      return true;
-    }
     // The fix plan: ⏎ on an item opens its verdict row; ⌘⏎ go (asks first).
-    if (planOpen(this.pr.plan) && k === "enter" && this.pr.pAt >= 0 && !this.pr.confirm) { this.prPlanRow(this.pr.plan.items[this.pr.pAt]?.id, cx); return true; }
+    if (planOpen(this.pr.plan) && k === "enter" && this.pr.pAt >= 0) { this.prPlanRow(this.pr.plan.items[this.pr.pAt]?.id, cx); return true; }
     if (planOpen(this.pr.plan) && k === "cmd-enter") { this.prPlanGo(cx); return true; }
-    if (planOpen(this.pr.plan) && k === "space" && this.pr.oneround && this.pr.pAt >= 0 && this.zone !== "files" && !this.pr.confirm) { this.prPlanPick(this.pr.plan.items[this.pr.pAt]?.id, cx); return true; }
+    if (planOpen(this.pr.plan) && k === "space" && this.pr.oneround && this.pr.pAt >= 0 && this.zone !== "files") { this.prPlanPick(this.pr.plan.items[this.pr.pAt]?.id, cx); return true; }
     // The draft: ⌘⏎ post it (asks first), y copy it, ⇧V the next version.
     if (this.pr.draft && k === "cmd-enter") { this.prDraftAsk("post", cx); return true; }
     if (this.pr.draft && k === "y" && !this.search.typing) { this.prDraftCopy(cx); return true; }
@@ -1684,7 +2015,8 @@ export const PrMethods = {
     if ((k === "n" || k === "shift-n") && !this.search.query && this.prReviewing() && this.prStops().length) { this.prStepStop(k === "n" ? 1 : -1, cx); return true; }
     if (k === "m" && this.zone === "files" && this.prReviewing()) { this.prMarkViewed(cx); return true; }
     if (k === "shift-r" && this.pr.tAt >= 0 && this.pr.threads?.[this.pr.tAt]) { this.prResolve(this.pr.threads[this.pr.tAt], true, cx); return true; }
-    if (k === "z" && this.prMode() && this.pr.straight) { this.toggleGraphFold(cx); return true; }
+    if (k === "z" && this.prMode() && this.selected) { this.toggleGraphFold(cx); return true; }
+    if (k === "e" && this.prMode() && this.prReviewing()) { this.prToggleFiles(cx); return true; }
     if (["enter", "space", "l", "right"].includes(k) && this.zone === "files" && this.details?.files?.[this.fileAt]?.fold) { this.prUnfold(cx); return true; }
     if (k === "t" && this.zone !== "files") { showPrTab(this.pr.key); return true; }
     if (k === "c" && this.prReviewing()) { this.toggleSinceReview(cx); return true; }

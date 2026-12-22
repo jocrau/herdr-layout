@@ -19,15 +19,16 @@ import { theme, settings, nextCommand, props, layout, notify, watchFolder, check
 import { passBehind } from "./lib/behind.js";
 import { runTestKey } from "./lib/testkeys.js";
 import { navMove, navIndex, moveHelp, HELP_KEYS, HELP_ROW } from "./lib/keymap.js";
-import { prState, finishedTabCandidates, prSpace, tabNames, readQueue, lastQueue, queueRows, stateDir, doVerb, verbPlan, jobFor, jobText, jobLabel, jobModel, detailJob, jobActive, jobDetail, findingsText, oldFindingsText, jobShow, jobStop, jobTerminal, jobLog, openPrView, talkTab, prTab, tabName, parseKey, draftReady, storedDraft, capabilities, prflowMachine, rememberSent, showPrTab, scriptMerge, mergeCheck, mergeConfirm } from "./lib/prflow.js";
-import { tabDot, alpha, numWidth } from "./lib/prrows.js";
-import { GROUPS, arrange, moveOf, nextStep, people, waitingOn, splitTitle, ago, actionsFor, agentWaits, agentAtWork, planWaits, sessionWaits, sentOf, placeText, saidAlready, readableTimes } from "./model.js";
+import { prState, finishedTabCandidates, prSpace, tabNames, readQueue, lastQueue, queueRows, stateDir, doVerb, verbPlan, jobFor, jobText, jobLabel, jobModel, detailJob, jobActive, jobDetail, findingsText, oldFindingsText, jobShow, jobStop, jobTerminal, jobLog, openPrView, talkTab, prTab, tabName, parseKey, draftReady, storedDraft, capabilities, prflowMachine, rememberSent, showPrTab, typeIntoTab, scriptMerge, mergeCheck, mergeConfirm } from "./lib/prflow.js";
+import { tabDot, alpha, numWidth, verbButton, verbWord, asks } from "./lib/prrows.js";
+import { VERB_KEYS, keyLabel, GROUPS, arrange, moveOf, nextStep, people, waitingOn, splitTitle, ago, actionsFor, agentWaits, agentAtWork, planWaits, sessionWaits, decisionOf, sentOf, placeText, saidAlready, readableTimes } from "./model.js";
 import { tipText } from "./lib/tiptext.js";
 import { closeSide, focusFrame, toTerminal } from "./lib/sidecolumn.js";
 import { boardHeader, boardTop } from "./lib/boardheader.js";
 import { footerBar } from "./lib/bars.js";
 import { tailPanel, TailSize } from "./lib/tailpanel.js";
 import { TYPE } from "./lib/type.js";
+import { askConfirm, answered, askFor } from "./lib/confirm.js";
 import { staleness, STALE_OPACITY } from "./lib/reach.js";
 
 const LINE = 20, GAP = 6; // a row's first line, and the gap between its columns
@@ -52,9 +53,6 @@ const HOLD_AFTER_KEY = 4000; // the order holds this long after a key or click i
 const MOVED_FLASH = 4000; // a PR that moved shows in its new place this long
 // Each action's own key, the same on every PR (muscle memory): mnemonic letters clear of the navigation keys;
 // capitals for those that end something. space is always the PR's main action, whichever it is.
-const VERB_KEYS = { review: "v", check: "v", approve: "a", apply: "a", post: "p", copy: "y", handback: "b", ping: "n", nudge: "u", fix: "f",
-  ready: "e", request: "q", merge: "m", later: "z", ignore: "i", close: "shift-x", discard: "shift-d" };
-const keyLabel = (k) => (k?.startsWith("shift-") ? k.slice(6).toUpperCase() : k);
 const isGrp = (x) => typeof x === "string" && x.startsWith("grp:"); // a section heading in the order, "grp:<group>"
 const hhmm = (d) => `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 const syncedAgo = (ms) => (ms < 60000 ? "just now" : ms < 3600000 ? `${Math.round(ms / 60000)}m ago` : `${Math.round(ms / 3600000)}h ago`);
@@ -77,7 +75,7 @@ export default class PrBoard extends View {
     this.h = cx.focus_handle();
     this.q = lastQueue(); this.err = null; this.loading = null; this.lastSync = 0; this.readAt = 0;
     this.sel = null; this.openKey = null; this.fold = new Map(); // section letter -> open (pr-flow's default otherwise)
-    this.order = []; this.confirm = null; this.busy = null; this.help = false;
+    this.order = []; this.asked = null; this.busy = null; this.help = false;
     this.follow = null; // the open PR's job as last shown: { id, job }
     // The tail panel at the bottom: the open (else selected) PR's job log, from the job's directory (w, log ↗).
     // `final`: read after the job ended, so it isn't read again.
@@ -314,7 +312,7 @@ export default class PrBoard extends View {
   row(key) { return this.rows().find((r) => r.key === key) ?? null; }
 
   // Whether the order holds: the pointer over the pane, a key or click in it just now, a question or menu open.
-  holding() { return this.hovered || Date.now() - this.inputAt < HOLD_AFTER_KEY || Boolean(this.confirm) || Boolean(this.moreOpen); }
+  holding() { return this.hovered || Date.now() - this.inputAt < HOLD_AFTER_KEY || Boolean(this.moreOpen); }
   // A key or click: the order holds a while longer, and is looked at again when that's over.
   touched() { this.inputAt = Date.now(); }
   // Every second: drawn again when the order is let go, or a moved PR's highlight is over.
@@ -325,6 +323,16 @@ export default class PrBoard extends View {
   }
 
   // The PR's agent tab, to talk about it: shown, or opened with the PR's context and no action (talkTab).
+  // An option of the question its session waits on (decisionOf), typed into the PR's agent tab as the answer.
+  answer(row, option, cx) {
+    cx.spawn(async (cx) => {
+      const r = await typeIntoTab(row.key, option);
+      if (r === "sent") notify({ title: `${row.short}: answered "${option}"`, body: `In its agent tab ${tabName(row.key)}.`, level: "success", timeout: 3000 });
+      else notify({ title: `${row.short}: couldn't answer`, body: r ?? `It has no agent tab: open ${tabName(row.key)} (t) and answer there.`, level: "warning", timeout: 5000 });
+      cx.notify();
+    });
+  }
+
   talk(row, cx) {
     cx.spawn(async (cx) => {
       if ((await talkTab(row.key, row)) === "opened") notify({ title: `A new agent tab ${tabName(row.key)}`, body: "To talk about the PR: it reads it, then waits for you.", level: "success", timeout: 4000 });
@@ -360,22 +368,24 @@ export default class PrBoard extends View {
     }
     // Merge (pr-flow's `merge-script`): its checklist on the live head first, in the question; one yes merges at
     // that head. Something blocks: the question says what, and its yes is Fix.
-    if (scriptMerge(verb, plan) && this.confirm?.verb !== verb) {
+    // Asked and answered yes (git-graph's dialog, lib/confirm.js): this run is the answer.
+    const asked = this.asked?.yes && this.asked.verb === verb && this.asked.row.key === row.key ? this.asked : null;
+    if (scriptMerge(verb, plan) && !asked) {
       this.busy = { key: row.key, text: "Checking…" }; cx.notify();
       cx.spawn(async (cx) => {
         const c = mergeConfirm(await mergeCheck(row.key), plan.confirm ?? `Merge ${row.short}?`, plan.head);
         this.busy = null;
-        this.confirm = { verb, row, ...c, yes: c.ready ? null : c.bypass ? "talk" : "fix" }; // a bypass is on your word, in its tab
+        // Blocked: the yes is Fix, or (only rules you can bypass block) its agent tab, on your word there.
+        const then = c.ready ? null : c.bypass ? "talk" : "fix";
+        this.ask(row, verb, { title: c.ready ? `Merge ${row.short}` : `${row.short} can't merge yet`, text: c.text, lines: c.lines,
+          yes: then === "talk" ? "Agent tab" : then === "fix" ? "Fix" : plan.label ?? "Merge" }, { head: c.head, then });
         cx.notify();
       });
       return;
     }
-    if (plan.confirm && this.confirm?.verb !== verb) {
-      this.confirm = { verb, row, text: plan.confirm };
-      cx.notify(); return;
-    }
-    const head = this.confirm?.verb === verb ? this.confirm.head ?? plan.head : plan.head;
-    this.confirm = null; this.busy = { key: row.key, text: DOING[verb] ?? plan.label }; cx.notify();
+    if (plan.confirm && !asked) { this.ask(row, verb, askFor(verb, plan, row.short)); cx.notify(); return; }
+    const head = asked?.head ?? plan.head;
+    this.asked = null; this.busy = { key: row.key, text: DOING[verb] ?? plan.label }; cx.notify();
     cx.spawn(async (cx) => {
       const r = await doVerb(verb, row.key, { url: row.url, kind, head });
       this.busy = null;
@@ -400,7 +410,7 @@ export default class PrBoard extends View {
   // What a test key script checks (lib/testkeys.js): what has the keyboard and what's open, in Esc's order.
   testState() {
     return {
-      shown: shown(), sel: this.sel ?? null, open: this.openKey ?? null, act: this.act ? this.act.at : null, confirm: Boolean(this.confirm),
+      shown: shown(), sel: this.sel ?? null, open: this.openKey ?? null, act: this.act ? this.act.at : null, confirm: Boolean(this.asked),
       filtering: Boolean(this.filtering), help: Boolean(this.help), tail: Boolean(this.tailOn), more: Boolean(this.moreOpen),
       rows: this.order?.length ?? 0,
       index: this.order?.indexOf(this.sel) ?? -1, atEnd: (this.order?.length ?? 0) > 0 && this.order.indexOf(this.sel) === this.order.length - 1,
@@ -431,12 +441,6 @@ export default class PrBoard extends View {
       if (k === "escape") this.h.focus();
       else if (["enter", "down", "ctrl-n", "ctrl-j"].includes(k)) this.h.focus();
       else return;
-      cx.stop_propagation(); cx.notify(); return;
-    }
-    if (this.confirm && (k === "enter" || k === "escape")) {
-      const c = this.confirm; this.confirm = null;
-      if (k === "enter" && c.yes) this.confirmedYes(c, cx); // a merge that's blocked: Fix (or its tab)
-      else if (k === "enter") { this.confirm = c; this.runVerb(c.verb, c.row, cx); } // runVerb sees it was asked
       cx.stop_propagation(); cx.notify(); return;
     }
     const is = (...names) => names.includes(k), order = this.order, at = order.indexOf(this.sel);
@@ -540,23 +544,19 @@ export default class PrBoard extends View {
 
   // The question before an outward action: under its PR (rows below make room; nothing above moves), else, when the
   // PR isn't drawn (folded, filtered), at the top.
-  confirmBar(t, numW = null) {
-    const c = this.confirm;
-    const btn = (id, label, primary, go) => div().id(id).px(10).py(3).rounded(5).text_size(TYPE.meta).cursor_pointer()
-      .bg(primary ? t.solid ?? t.accent : t.raised).text_color(primary ? t.solid_foreground ?? t.background : t.foreground)
-      .hover((e) => e.opacity(0.85)).on_click(go).child(label);
-    return v_flex().px(10).py(8).gap(6).bg(t.raised).when(numW === null, (e) => e.border_b_1().border_color(t.border)).when(numW !== null, (e) => e.pl(textAt(numW)))
-      .child(div().text_size(TYPE.body).text_color(t.foreground).child(c.text))
-      .children((c.lines ?? []).map((l) => div().text_size(TYPE.meta).text_color(l.ok === false ? t.ansi1 : l.ok === null ? t.ansi3 : t.muted).child(l.text)))
-      .child(h_flex().gap(6)
-        .child(c.yes
-          ? btn("pr-confirm-yes", `${c.yes === "talk" ? "Agent tab" : "Fix"} ⏎`, true, (_e, cx) => { this.confirm = null; this.confirmedYes(c, cx); })
-          : btn("pr-confirm-yes", `${c.verb[0].toUpperCase()}${c.verb.slice(1)} ⏎`, true, (_e, cx) => this.runVerb(c.verb, c.row, cx)))
-        .child(btn("pr-confirm-no", "Cancel esc", false, (_e, cx) => { this.confirm = null; cx.notify(); })));
+  // Asks in git-graph's dialog (lib/confirm.js); the yes comes back through answered() in render.
+  ask(row, verb, q, extra = {}) { this.asked = { id: askConfirm(q), verb, row, ...extra }; }
+
+  // The question was answered yes: run the verb asked about (or, for a merge that can't merge, Fix or its tab).
+  takeAnswer(cx) {
+    const a = this.asked;
+    if (!a || a.yes || !answered(a)) return;
+    a.yes = true;
+    cx.timer.after(0, (cx) => { if (a.then) { this.asked = null; this.confirmedYes(a, cx); } else this.runVerb(a.verb, a.row, cx); cx.notify(); });
   }
 
   // The yes of a merge that can't merge now: Fix, or (only rules you can bypass block) its agent tab.
-  confirmedYes(c, cx) { if (c.yes === "talk") this.talk(c.row, cx); else this.runVerb(c.yes, c.row, cx); }
+  confirmedYes(c, cx) { if (c.then === "talk") this.talk(c.row, cx); else this.runVerb(c.then, c.row, cx); }
 
   // The PR's own facts the row doesn't show (under its context line while open): the branch, GitHub's verdict
   // when it says something, open threads, conflicts, each unless the card says it already.
@@ -589,9 +589,7 @@ export default class PrBoard extends View {
       && !saidAlready(x, said) && !said.includes(x.toLowerCase().replace(/^re-review: head moved since/, "re-review what changed since")));
     // The status line says the job failed: the next step it took the place of, first.
     if (st.kind === "failed" && nextStep(r).text) reasons.unshift(nextStep(r).text);
-    const pill = (id, label, tip, primary, go, key = null) => h_flex().id(id).px(7).py(2).gap(5).items_center().rounded(5).text_size(TYPE.meta).cursor_pointer()
-      .border_1().border_color(primary || on(id) ? t.accent : t.border).text_color(primary ? t.accent : t.foreground).when(on(id), (e) => e.bg(t.selected ?? t.hover))
-      .hover((e) => e.bg(t.hover)).tooltip(tipText(tip)).on_click(go).when(Boolean(key), (e) => e.child(hint(key))).child(label);
+    const pill = (id, label, tip, primary, go, key = null) => verbButton(t, { id, label, key, primary, selected: on(id), tip, go, size: TYPE.meta });
     // Only what's possible now (actionsFor in model.js, pr-flow's labels): the next step's action, its
     // alternatives that can run now; housekeeping (later, ignore, close) quiet on the right.
     const tab = prTab(r.key), acts = actionsFor(r), job = this.jobOf(r);
@@ -599,6 +597,8 @@ export default class PrBoard extends View {
     const draft = draftReady(this.q, r) ?? (r.stage === "NEEDS_YOU" ? { v: null } : null);
     // The fix round's plan waiting for your go (pr-flow 0.45.0): read and changed in the PR view, beside the code.
     const plan = r.rec?.fixPlan?.state === "waiting" ? r.rec.fixPlan : null;
+    // A question its session waits on (pr-flow's round end, decision): its options as choices, the default first.
+    const ask = decisionOf(r), choiceId = (i) => `pr-${r.key}-choice-${i}`;
     const tip = (v) => {
       const p = verbPlan(r, v, verbs);
       const where = p.kind === "agent" ? `\nIn ${tabName(r.key)}'s agent tab` : p.kind === "job" ? `\nIn the background when pr-flow can run it as a job, else in ${tabName(r.key)}'s agent tab` : "";
@@ -607,7 +607,8 @@ export default class PrBoard extends View {
     // Keyboard: each action shows its own key (VERB_KEYS, the same on every PR), the links theirs; → steps into them.
     const runnable = [acts.main, ...acts.also, ...acts.keep].filter((v) => v && !verbPlan(r, v, verbs).disabled);
     // → on the open PR steps into these, in the order drawn (key()): the actions, then the links.
-    const items = [...runnable.filter((v) => acts.keep.length <= 3 || !acts.keep.includes(v)).map((v) => ({ id: `pr-${r.key}-${v}`, run: (cx) => this.runVerb(v, r, cx) })),
+    const items = [...(ask?.options ?? []).map((o, i) => ({ id: choiceId(i), run: (cx) => this.answer(r, o, cx) })),
+      ...runnable.filter((v) => acts.keep.length <= 3 || !acts.keep.includes(v)).map((v) => ({ id: `pr-${r.key}-${v}`, run: (cx) => this.runVerb(v, r, cx) })),
       ...(draft ? [{ id: `pr-${r.key}-draft`, run: () => openPrView(r.key) }] : []),
       ...(plan ? [{ id: `pr-${r.key}-plan`, run: () => openPrView(r.key) }] : []),
       { id: `pr-${r.key}-view`, run: () => openPrView(r.key) }, { id: `pr-${r.key}-tab`, run: (cx) => this.talk(r, cx) },
@@ -620,11 +621,10 @@ export default class PrBoard extends View {
     const again = (v) => job?.state === "done" && job.verb === v && !/^re-?/i.test(verbPlan(r, v, verbs).label); // not "Re-review again"
     const verbPill = (v, primary) => {
       const p = verbPlan(r, v, verbs);
-      return pill(`pr-${r.key}-${v}`, again(v) ? `${p.label} again` : p.label, tip(v), primary && !p.disabled, (_e, cx) => this.runVerb(v, r, cx), num(v)).when(Boolean(p.disabled), (e) => e.opacity(0.5));
+      return verbButton(t, { id: `pr-${r.key}-${v}`, label: asks(again(v) ? `${p.label} again` : p.label, p.confirm), key: num(v), primary: primary && !p.disabled, disabled: Boolean(p.disabled),
+        selected: on(`pr-${r.key}-${v}`), tip: tip(v), go: (_e, cx) => this.runVerb(v, r, cx), size: TYPE.meta });
     };
-    const quiet = (v) => h_flex().id(`pr-${r.key}-${v}`).px(4).py(2).gap(4).items_center().rounded(4).text_size(TYPE.meta).text_color(t.muted).cursor_pointer().hover((e) => e.text_color(t.foreground))
-      .when(on(`pr-${r.key}-${v}`), (e) => e.bg(t.selected ?? t.hover).text_color(t.foreground))
-      .tooltip(tipText(tip(v))).on_click((_e, cx) => this.runVerb(v, r, cx)).when(Boolean(num(v)), (e) => e.child(hint(num(v)))).child(verbPlan(r, v, verbs).label.toLowerCase());
+    const quiet = (v) => verbWord(t, { id: `pr-${r.key}-${v}`, label: asks(verbPlan(r, v, verbs).label, verbPlan(r, v, verbs).confirm), key: num(v), selected: on(`pr-${r.key}-${v}`), tip: tip(v), go: (_e, cx) => this.runVerb(v, r, cx), size: TYPE.meta });
     // A quiet text link (where to look; the job's output and stop).
     const link = (id, label, tip, go, hot = false, key = null) => h_flex().id(id).px(5).py(2).gap(4).items_center().rounded(4).text_size(TYPE.meta).cursor_pointer()
       .text_color(hot ? t.accent : t.muted).when(on(id), (e) => e.bg(t.selected ?? t.hover).text_color(t.foreground)).hover((e) => e.text_color(t.foreground)).tooltip(tipText(tip)).on_click(go).when(Boolean(key), (e) => e.child(hint(key))).child(label);
@@ -642,6 +642,7 @@ export default class PrBoard extends View {
             .hover((e) => e.bg(t.hover)).tooltip(tipText(tip(v))).on_click((_e, cx) => { this.moreOpen = null; this.runVerb(v, r, cx); }).child(num(v) ? `${num(v)}  ${verbPlan(r, v, verbs).label}` : verbPlan(r, v, verbs).label)))))];
     const actions = h_flex().gap(4).items_start()
       .child(h_flex().flex_1().min_w(0).gap(4).flex_wrap().items_center()
+        .children((ask?.options ?? []).map((o, i) => pill(choiceId(i), o, `${ask.text}\nTypes "${o}" into ${tabName(r.key)}'s agent tab${o === ask.default ? " (its default)" : ""}`, o === ask.default, (_e, cx) => this.answer(r, o, cx))))
         .when(Boolean(acts.main), (e) => e.child(verbPill(acts.main, true)))
         .children(acts.also.filter((v) => !verbPlan(r, v, verbs).disabled).map((v) => verbPill(v, false)))
         .when(Boolean(draft), (e) => e.child(pill(`pr-${r.key}-draft`, draft.v ? `draft v${draft.v} ↗` : "draft ↗", "The draft in the PR view: its summary, each comment on its line; post, copy, shorter, softer, more there (d)", false, () => openPrView(r.key), "d")))
@@ -941,7 +942,6 @@ export default class PrBoard extends View {
           const edge = g === "you" && nextStep(r).problem && !to ? t.ansi1 : this.sel === r.key ? t.accent : null;
           const edged = (el) => (edge ? el.pl(textAt(numW) - 2).border_l_2().border_color(edge) : el);
           if (this.openKey === r.key && !r.gone) out.push(edged(this.details(t, mono, r, numW)));
-          if (this.confirm?.row.key === r.key) { out.push(edged(this.confirmBar(t, numW))); this.confirmDrawn = true; }
         }
       }
     }
@@ -950,10 +950,10 @@ export default class PrBoard extends View {
     return out;
   }
 
-  render(_cx) {
+  render(cx) {
     if (props()?.overlay) return div();
     const t = theme(), mono = settings().font_family ?? "JetBrains Mono";
-    this.confirmDrawn = false;
+    this.takeAnswer(cx);
     const body = this.help ? [this.keyList(t)] : this.body(t, mono);
     if (this.reveal) { const at = this.drawn?.get(this.sel); if (at !== undefined) this.scroll.scroll_to_item(at); this.reveal = false; }
     return v_flex().id("pr-board").size_full().bg(t.background).text_color(t.foreground)
@@ -974,7 +974,6 @@ export default class PrBoard extends View {
       .on_key_down((e, cx) => this.key(e, cx))
       .when(true, (e) => focusFrame(e, t, this.h.is_focused() || this.filtering))
       .child(this.header(t))
-      .when(Boolean(this.confirm) && !this.confirmDrawn, (e) => e.child(this.confirmBar(t)))
       .when(this.filtering || Boolean(this.filter), (e) => e.child(h_flex().px(10).py(4).gap(6).items_center().border_b_1().border_color(t.border)
         .child(div().text_size(TYPE.meta).text_color(this.filtering ? t.accent : t.dim).child("/"))
         .child(Input.new(this.filterState).flex_1().text_size(TYPE.meta))))

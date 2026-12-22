@@ -104,3 +104,26 @@ export function prRow(t, mono, r, { id, selected, focused, compact, onClick, num
         .when(Boolean(rec?.ci) && rec.ci !== "SUCCESS", (e) => e.child(ciGlyph(t, rec.ci)))
         .child(div().flex_none().text_size(11).text_color(t.dim).child(r.size ?? ""))));
 }
+
+// A verb as a button, as pr-board's card and the PR view's bar both draw it: its key first (dim), then its label;
+// the next step's verb accented, one that can't run now dimmed (its tooltip says why), the keyboard's selection
+// filled. `size` is the text size (TYPE.meta where it's used).
+export function verbButton(t, { id, label, key = null, primary = false, disabled = false, selected = false, tip = "", go, size = 13 }) {
+  return h_flex().id(id).flex_none().px(7).py(2).gap(5).items_center().rounded(5).text_size(size).cursor_pointer()
+    .border_1().border_color(primary || selected ? t.accent : t.border).text_color(primary ? t.accent : t.foreground).when(selected, (e) => e.bg(t.selected ?? t.hover))
+    .hover((e) => e.bg(t.hover)).when(Boolean(tip), (e) => e.tooltip(tipText(tip))).on_click(go)
+    .when(Boolean(key), (e) => e.child(div().flex_none().text_size(size).text_color(t.dim).child(key))).child(label)
+    .when(disabled, (e) => e.opacity(0.5));
+}
+
+// Housekeeping (later, ignore, close…) as a quiet word beside the buttons, readable at a glance.
+export function verbWord(t, { id, label, key = null, selected = false, tip = "", go, size = 13, lower = true }) {
+  return h_flex().id(id).flex_none().px(4).py(2).gap(4).items_center().rounded(4).text_size(size).text_color(t.muted).cursor_pointer().hover((e) => e.text_color(t.foreground))
+    .when(selected, (e) => e.bg(t.selected ?? t.hover).text_color(t.foreground))
+    .when(Boolean(tip), (e) => e.tooltip(tipText(tip))).on_click(go)
+    .when(Boolean(key), (e) => e.child(div().flex_none().text_size(size).text_color(t.dim).child(key))).child(lower ? label.toLowerCase() : label);
+}
+
+// A label for a verb that asks first ("Approve…"): every action that opens a question says so, and one without
+// "…" never asks.
+export const asks = (label, confirm) => (confirm && !String(label).endsWith("…") ? `${label}…` : label);

@@ -7,6 +7,31 @@ First version: the `workbench` layout with `file-browser` (⌘O), `git-graph` (�
 `tabs-graph`, `usage-status` and `sidebar-footer`, and one keymap across the
 dialogs and the fleet pane.
 
+- git-graph PR view: a colleague's PR reads in four steps beside the diff (Understand · Read · Decide · Send): the
+  PR's description, what it changes, each finding under its place with what becomes of it in your draft, threads,
+  your draft. Your own PR keeps a finding the fix plan takes up listed with its verdict. The graph and the file list
+  are one line each (z, e); j k, { }, l h and esc go through the notes. The verbs look and key as on pr-board's card
+  (⌥ + its letter).
+- git-graph PR view: the notes' sections fold and open (a click, or ⏎ ⇥ on the heading); the description starts
+  folded to its first line.
+- pr-board and the PR view: every action that asks first asks in git-graph's dialog ("…" on its label says it will).
+- beads: right-click a bead for its menu: copy its ID, its title or both, show its details or only its subtree, edit
+  it, its labels, close it (with the keys that do the same). Shift+right-click still opens Herdr's terminal menu.
+- fleet-board: the EPIC block's "PR to main" opens the PR on GitHub also when agent-fleet records only its number.
+- fleet-board: a bead's id drops what it shares with the epic's (agent-fleet.mainprknown reads mainprknown on
+  agent-fleet.status's board), and the id column fits up to 16 characters before it cuts one with "…".
+- pr-board: agent tabs it opens tell pr-flow (0.68.0) the board follows them, so a round ends with a recorded outcome
+  instead of offering to watch the PR. The card shows it: a finished round's summary with its next verb as the main
+  action; the question only when the session waits for a decision, its options as buttons on the open card that type
+  the answer into its tab; why, in red, when the round is blocked or failed, a background job's too (an auto fix that
+  stopped).
+- sidebar-footer: your Claude usage (5h and 7d bars) sits beside the settings gear, which drops its word to make room;
+  the status bar no longer shows it.
+- git-graph: in a PR's diff, a note on lines only partly in the diff (a place to look at on 768–798 where the diff
+  starts at 795) shows all its lines: the unchanged ones under a header, instead of "line 768 isn't in the diff".
+- beads: opening the view, or going into a bead, no longer takes seconds in a big repository (3 s on an epic of
+  ~900 beads, now well under a second): the focused bead's tree is cut from the whole tree instead of asked of bd.
+- git-graph: Discard on a PR's comment draft works again (pr-flow was asked about "PR #609" and answered "which PR?").
 - fleet-board: a PR you approved on GitHub no longer reads "approval: waiting" until the fleet's next wave notices
   it: the board asks GitHub (at most once a minute per PR) and shows the bead as "approved on GitHub · next wave",
   out of Needs you.
